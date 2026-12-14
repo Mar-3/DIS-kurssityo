@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1080 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#173a2d;stroke-width:40;stroke-miterlimit:10}
+      .cls-2{fill:#a4db93;stroke:#a4db93;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Logo Dark</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M393.038 320.839 L647.287 298.595 C702.305 293.781 750.808 334.48 755.622 389.499 L777.865 643.747 C782.679 698.765 741.98 747.268 686.962 752.082 L348.037 781.734 C339.784 782.456 332.509 776.351 331.787 768.098 L302.135 429.174 C297.321 374.155 338.02 325.652 393.038 320.839 Z" class="cls-1"/>
+    <circle cx="540" cy="540" r="63.395" class="cls-2"/>
+  </g>
+</svg>
