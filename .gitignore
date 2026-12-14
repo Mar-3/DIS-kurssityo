@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-server/
+.worktrees/
+.env
+.env.*
+!.env.example
+coverage/
+*.log

@@ -1,0 +1,56 @@
+# Preserve the previous project name so Compose reuses the existing database volumes.
+name: empolyeeservice
+
+services:
+  employees-primary:
+    image: postgres:16
+    container_name: beancounter-employees-primary
+    environment:
+      POSTGRES_DB: employees_db
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: secretpassword
+    ports:
+      - "${EMPLOYEES_PRIMARY_PORT:-5433}:5432"
+    command: >
+      postgres
+      -c wal_level=replica
+      -c hot_standby=on
+      -c max_wal_senders=5
+      -c max_replication_slots=5
+      -c hot_standby_feedback=on
+    volumes:
+      - ./server/modules/employees/migrations:/docker-entrypoint-initdb.d
+      - primary_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d employees_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  employees-standby:
+    image: postgres:16
+    container_name: beancounter-employees-standby
+    depends_on:
+      employees-primary:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: secretpassword
+    ports:
+      - "${EMPLOYEES_STANDBY_PORT:-5434}:5432"
+    entrypoint: >
+      bash -c "
+      if [ -z \"$$(ls -A /var/lib/postgresql/data)\" ]; then
+        until pg_basebackup -h employees-primary -D /var/lib/postgresql/data -U admin -v -P -R -X stream; do
+          echo 'Waiting for primary...';
+          sleep 2;
+        done;
+      fi;
+      chmod 0700 /var/lib/postgresql/data;
+      exec gosu postgres postgres
+      "
+    volumes:
+      - standby_data:/var/lib/postgresql/data
+
+volumes:
+  primary_data:
+  standby_data:
