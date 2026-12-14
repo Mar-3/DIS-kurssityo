@@ -6,13 +6,11 @@
   "scripts": {
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
     "dev:client": "vite --host 127.0.0.1",
-    "dev:server": "npm run build:server && concurrently -k \"npm:dev:server:build\" \"npm:dev:server:run\"",
-    "dev:server:build": "tsc --project server/tsconfig.json --watch --preserveWatchOutput",
-    "dev:server:run": "node --watch server/index.js",
-    "build:server": "tsc --project server/tsconfig.json",
+    "dev:server": "tsx watch server/src/main.ts",
+    "build:server": "tsc -p server/tsconfig.json",
+    "test:server": "tsx --test server/tests",
     "build": "npm run build:server && vite build",
-    "prestart": "npm run build:server",
-    "start": "node server/index.js"
+    "start": "node server/dist/main.js"
   },
   "dependencies": {
     "express": "^5.1.0",
@@ -20,9 +18,12 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
     "@vitejs/plugin-react": "^4.7.0",
     "concurrently": "^9.2.0",
-    "typescript": "^5.9.3",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
     "vite": "^6.3.5"
   }
 }

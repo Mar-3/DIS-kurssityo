@@ -1,115 +1,106 @@
+import type { ErrorRequestHandler, Request, RequestHandler, Response, Router } from "express";
+import { AppError, ValidationError, type PublicErrorDetail } from "../../../shared/errors/app-error.js";
+import { DependencyUnavailableError } from "../../../shared/errors/app-error.js";
 import { SalesError } from "../domain/errors.js";
+import { OrderNotFoundError } from "../domain/errors.js";
 import type { createSalesModule } from "../composition.js";
 
 type SalesModule = ReturnType<typeof createSalesModule>;
-type RequestLike = {
-  body?: unknown;
-  params: Record<string, string>;
-  get(name: string): string | undefined;
-  [key: string]: unknown;
-};
-type ResponseLike = {
-  status(code: number): ResponseLike;
-  json(body: unknown): ResponseLike;
-};
-type Handler = (request: RequestLike, response: ResponseLike, next: (error?: unknown) => void) => unknown;
+type Handler = RequestHandler;
 
-// Express Router is accepted structurally, keeping the domain package independent of HTTP.
-export interface RouterLike {
-  get(path: string, ...handlers: Handler[]): unknown;
-  post(path: string, ...handlers: Handler[]): unknown;
-  put(path: string, ...handlers: Handler[]): unknown;
-  delete(path: string, ...handlers: Handler[]): unknown;
+export type EmployeeResolver = (request: Request) => string | null;
+
+export interface SalesRouteGuards {
+  readonly productRead?: readonly RequestHandler[];
+  readonly cartManage?: readonly RequestHandler[];
+  readonly orderCreate?: readonly RequestHandler[];
+  readonly orderRead?: readonly RequestHandler[];
+  readonly cashPayment?: readonly RequestHandler[];
+  readonly cardPayment?: readonly RequestHandler[];
+  readonly receiptRead?: readonly RequestHandler[];
 }
 
-export type EmployeeResolver = (request: RequestLike) => string | null;
-
 export function registerSalesRoutes(
-  router: RouterLike,
+  router: Router,
   sales: SalesModule,
   resolveEmployee: EmployeeResolver = () => null,
-): RouterLike {
-  router.get("/products/:ean", asyncRoute(async (req, res) => {
-    res.json({ product: await sales.productLookup.findByEan(requiredParam(req, "ean")) });
+  guards: SalesRouteGuards = {},
+): Router {
+  router.get("/products/:ean", ...(guards.productRead ?? []), asyncRoute(async (req, res) => {
+    res.json({ data: { product: await sales.productLookup.findByEan(requiredParam(req, "ean")) } });
   }));
 
-  router.post("/carts", asyncRoute(async (req, res) => {
+  router.post("/carts", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
     const body = optionalObject(req.body);
     const customerId = body.customerId === undefined ? undefined : requiredString(body.customerId, "customerId");
-    res.status(201).json({ cart: await sales.carts.create(customerId) });
+    res.status(201).json({ data: { cart: await sales.carts.create(customerId) } });
   }));
 
-  router.get("/carts/:cartId", asyncRoute(async (req, res) => {
-    res.json({ cart: await sales.carts.get(requiredParam(req, "cartId")) });
+  router.get("/carts/:cartId", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
+    res.json({ data: { cart: await sales.carts.get(requiredParam(req, "cartId")) } });
   }));
 
-  router.post("/carts/:cartId/items", asyncRoute(async (req, res) => {
+  router.post("/carts/:cartId/items", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
     const body = requiredObject(req.body);
     const ean = requiredString(body.ean, "ean");
     const quantity = requiredNumber(body.quantity, "quantity");
-    res.json({ cart: await sales.carts.addItem(requiredParam(req, "cartId"), ean, quantity) });
+    res.json({ data: { cart: await sales.carts.addItem(requiredParam(req, "cartId"), ean, quantity) } });
   }));
 
-  router.put("/carts/:cartId/items/:ean", asyncRoute(async (req, res) => {
+  router.put("/carts/:cartId/items/:ean", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
     const body = requiredObject(req.body);
-    res.json({ cart: await sales.carts.setQuantity(requiredParam(req, "cartId"), requiredParam(req, "ean"), requiredNumber(body.quantity, "quantity")) });
+    res.json({ data: { cart: await sales.carts.setQuantity(requiredParam(req, "cartId"), requiredParam(req, "ean"), requiredNumber(body.quantity, "quantity")) } });
   }));
 
-  router.delete("/carts/:cartId/items/:ean", asyncRoute(async (req, res) => {
-    res.json({ cart: await sales.carts.removeItem(requiredParam(req, "cartId"), requiredParam(req, "ean")) });
+  router.delete("/carts/:cartId/items/:ean", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
+    res.json({ data: { cart: await sales.carts.removeItem(requiredParam(req, "cartId"), requiredParam(req, "ean")) } });
   }));
 
-  router.post("/orders", asyncRoute(async (req, res) => {
+  router.post("/orders", ...(guards.orderCreate ?? []), asyncRoute(async (req, res) => {
     const body = requiredObject(req.body);
     const employeeId = resolveEmployee(req);
-    if (!employeeId) return sendError(res, 503, "EMPLOYEE_IDENTITY_UNAVAILABLE", "Trusted employee identity is not configured.");
+    if (!employeeId) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
     const order = await sales.checkout.checkout({
       cartId: requiredString(body.cartId, "cartId"),
       customerId: requiredString(body.customerId, "customerId"),
       employeeId,
       idempotencyKey: requiredIdempotencyKey(req),
     });
-    res.status(201).json({ order });
+    res.status(201).json({ data: { order } });
   }));
 
-  router.get("/orders/:orderId", asyncRoute(async (req, res) => {
+  router.get("/orders/:orderId", ...(guards.orderRead ?? []), asyncRoute(async (req, res) => {
     const orderId = requiredParam(req, "orderId");
     const order = await sales.checkout.get(orderId);
-    if (!order) return sendError(res, 404, "ORDER_NOT_FOUND", `Order '${orderId}' was not found.`);
-    res.json({ order });
+    if (!order) throw new OrderNotFoundError(orderId);
+    res.json({ data: { order } });
   }));
 
-  router.post("/orders/:orderId/payments/cash/confirm", asyncRoute(async (req, res) => {
+  router.post("/orders/:orderId/payments/cash/confirm", ...(guards.cashPayment ?? []), asyncRoute(async (req, res) => {
     const body = requiredObject(req.body);
-    if (!resolveEmployee(req)) return sendError(res, 503, "EMPLOYEE_IDENTITY_UNAVAILABLE", "Trusted employee identity is not configured.");
+    if (!resolveEmployee(req)) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
     const result = await sales.payments.confirmCash(
       requiredParam(req, "orderId"),
       requiredNumber(body.amountReceivedMinor, "amountReceivedMinor"),
       requiredIdempotencyKey(req),
     );
-    res.status(201).json({ payment: result.payment, receipt: result.receipt, orderStatus: "completed" });
+    res.status(201).json({ data: { payment: result.payment, receipt: result.receipt, orderStatus: "completed" } });
   }));
 
-  router.post("/orders/:orderId/payments/card", asyncRoute(async (req, res) => {
-    if (!resolveEmployee(req)) return sendError(res, 503, "EMPLOYEE_IDENTITY_UNAVAILABLE", "Trusted employee identity is not configured.");
+  router.post("/orders/:orderId/payments/card", ...(guards.cardPayment ?? []), asyncRoute(async (req, res) => {
+    if (!resolveEmployee(req)) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
     const payment = await sales.payments.beginCard(requiredParam(req, "orderId"), requiredIdempotencyKey(req));
-    res.status(payment.status === "succeeded" ? 201 : 202).json({ payment });
+    res.status(payment.status === "succeeded" ? 201 : 202).json({ data: { payment } });
   }));
 
-  router.get("/orders/:orderId/receipt", asyncRoute(async (req, res) => {
-    res.json({ receipt: await sales.receipts.getByOrderId(requiredParam(req, "orderId")) });
+  router.get("/orders/:orderId/receipt", ...(guards.receiptRead ?? []), asyncRoute(async (req, res) => {
+    res.json({ data: { receipt: await sales.receipts.getByOrderId(requiredParam(req, "orderId")) } });
   }));
 
   return router;
 }
 
-export function salesErrorHandler(error: unknown, _request: unknown, response: ResponseLike, next: (error?: unknown) => void): unknown {
-  if (!(error instanceof SalesError)) return next(error);
-  const status = statusFor(error.code);
-  return sendError(response, status, error.code, error.message, error.details);
-}
-
-function asyncRoute(action: (request: RequestLike, response: ResponseLike) => Promise<unknown>): Handler {
+function asyncRoute(action: (request: Request, response: Response) => Promise<unknown>): Handler {
   return (request, response, next) => {
     void action(request, response).catch(next);
   };
@@ -134,7 +125,7 @@ function requiredString(value: unknown, field: string): string {
   return value;
 }
 
-function requiredParam(request: RequestLike, name: string): string {
+function requiredParam(request: Request, name: string): string {
   return requiredString(request.params[name], name);
 }
 
@@ -145,8 +136,41 @@ function requiredNumber(value: unknown, field: string): number {
   return value;
 }
 
-function requiredIdempotencyKey(request: RequestLike): string {
+function requiredIdempotencyKey(request: Request): string {
   return requiredString(request.get("Idempotency-Key"), "Idempotency-Key");
+}
+
+export const salesRequestErrorHandler: ErrorRequestHandler = (error, _request, _response, next) => {
+  if (error instanceof RequestValidationError) {
+    next(new ValidationError([{ issue: error.message }]));
+    return;
+  }
+  if (error instanceof SalesError) {
+    next(new AppError(statusFor(error.code), error.code, error.message, publicDetails(error.details)));
+    return;
+  }
+  next(error);
+};
+
+function publicDetails(details: Record<string, unknown> | undefined): readonly PublicErrorDetail[] | undefined {
+  if (!details) return undefined;
+  const allowedFields = new Set([
+    "ean",
+    "maximum",
+    "quantity",
+    "expected",
+    "actual",
+    "amountReceivedMinor",
+    "amountDueMinor",
+    "changes",
+  ]);
+  const safeDetails = Object.entries(details)
+    .filter(([field]) => allowedFields.has(field))
+    .map(([field, value]) => ({
+      field,
+      issue: typeof value === "string" ? value : JSON.stringify(value) ?? String(value),
+    }));
+  return safeDetails.length ? safeDetails : undefined;
 }
 
 function statusFor(code: string): number {
@@ -157,24 +181,9 @@ function statusFor(code: string): number {
   return 400;
 }
 
-function sendError(response: ResponseLike, status: number, code: string, message: string, details?: Record<string, unknown>): ResponseLike {
-  return response.status(status).json({ error: { code, message, ...(details ? { details } : {}) } });
-}
-
 class RequestValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RequestValidationError";
   }
-}
-
-export function salesRequestErrorHandler(error: unknown, _request: unknown, response: ResponseLike, next: (error?: unknown) => void): unknown {
-  if (error instanceof RequestValidationError) {
-    return sendError(response, 400, "INVALID_REQUEST", error.message);
-  }
-  if (error instanceof SalesError) return salesErrorHandler(error, _request, response, next);
-  if (error instanceof Error && error.name === "TypeError") {
-    return sendError(response, 400, "INVALID_REQUEST", error.message);
-  }
-  return sendError(response, 500, "INTERNAL_ERROR", "An unexpected error occurred.");
 }

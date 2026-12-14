@@ -1,3 +1,10 @@
+import { Router } from "express";
+import type { ModuleContext } from "../module-context.js";
+import { createSalesModule } from "./composition.js";
+import { registerSalesRoutes, salesRequestErrorHandler } from "./http/sales.routes.js";
+import type { SalesRouteGuards } from "./http/sales.routes.js";
+import { salesPermissions } from "./permissions.js";
+
 export * from "./application/cart.service.js";
 export * from "./application/checkout.service.js";
 export * from "./application/payment.service.js";
@@ -13,3 +20,23 @@ export * from "./domain/money.js";
 export * from "./http/sales.routes.js";
 export * from "./infrastructure/memory/fixtures.js";
 export * from "./infrastructure/memory/memory-repositories.js";
+export * from "./permissions.js";
+
+/** Composes Sales-owned services and routes with shared app middleware contracts. */
+export function createSalesRouter(context: ModuleContext): Router {
+  const router = Router();
+  const sales = createSalesModule();
+  const guards: SalesRouteGuards = {
+    productRead: [context.authenticate, context.requirePermissions([salesPermissions.productRead])],
+    cartManage: [context.authenticate, context.requirePermissions([salesPermissions.cartManage])],
+    orderCreate: [context.authenticate, context.requirePermissions([salesPermissions.orderCreate])],
+    orderRead: [context.authenticate, context.requirePermissions([salesPermissions.orderRead])],
+    cashPayment: [context.authenticate, context.requirePermissions([salesPermissions.cashPaymentConfirm])],
+    cardPayment: [context.authenticate, context.requirePermissions([salesPermissions.cardPaymentInitiate])],
+    receiptRead: [context.authenticate, context.requirePermissions([salesPermissions.receiptRead])],
+  };
+
+  registerSalesRoutes(router, sales, (request) => request.auth?.userId ?? null, guards);
+  router.use(salesRequestErrorHandler);
+  return router;
+}
