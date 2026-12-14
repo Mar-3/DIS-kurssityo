@@ -1,0 +1,64 @@
+import { createServer } from "node:http";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createApp } from "./app.js";
+import { loadConfig } from "./config/env.js";
+import { createConsoleLogger } from "./shared/logging/logger.js";
+import { InMemorySessionStore } from "./shared/auth/session-store.js";
+import { SessionService } from "./shared/auth/session-service.js";
+import { authenticate } from "./http/middleware/authenticate.js";
+import { requirePermissions, requireRoles } from "./http/middleware/authorize.js";
+import type { ModuleContext } from "./modules/module-context.js";
+import { createEmployeesRouter } from "./modules/employees/index.js";
+import { createInventoryRouter } from "./modules/inventory/index.js";
+import { createSalesRouter } from "./modules/sales/index.js";
+
+const config = loadConfig();
+if (config.environment === "production") {
+  throw new Error("Production startup is disabled until a persistent PostgreSQL session store is configured.");
+}
+
+const logger = createConsoleLogger(config.environment);
+const sessionStore = new InMemorySessionStore();
+const authResolver = {
+  async resolveUser(_userId: string) {
+    // Employee identity and role resolution are integrated by the Employees module.
+    return null;
+  },
+};
+const sessions = new SessionService(sessionStore, authResolver, config);
+const moduleContext: ModuleContext = {
+  config,
+  logger,
+  sessions,
+  authenticate: authenticate(config, sessions, logger),
+  requireRoles: (roles) => requireRoles(roles, logger),
+  requirePermissions: (permissions) => requirePermissions(permissions, logger),
+};
+const clientDist = resolve(fileURLToPath(new URL("../../dist", import.meta.url)));
+const app = createApp({
+  config,
+  logger,
+  clientDist,
+  modules: {
+    employees: createEmployeesRouter(moduleContext),
+    inventory: createInventoryRouter(moduleContext),
+    sales: createSalesRouter(moduleContext),
+  },
+});
+
+const server = createServer(app);
+server.listen(config.port, config.host, () => {
+  logger.info({ port: config.port, host: config.host }, `Bean Counter API listening on ${config.host}:${config.port}`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    server.close((error) => {
+      if (error) {
+        logger.error({ errorName: error.name }, "Server shutdown failed");
+        process.exitCode = 1;
+      }
+    });
+  });
+}

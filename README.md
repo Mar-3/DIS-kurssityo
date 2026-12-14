@@ -1,6 +1,6 @@
 # DIS Course Project
 
-A React frontend, Vite development server, and Express backend in one repository.
+A React frontend, Vite development server, and TypeScript/Express backend in one repository. The backend is a modular monolith; the frontend calls REST APIs and does not connect to databases.
 
 ## Getting started
 
@@ -11,34 +11,48 @@ npm install
 npm run dev
 ```
 
-The frontend is available at [http://localhost:5173](http://localhost:5173). The Express server runs at [http://localhost:3001](http://localhost:3001), with a health-check endpoint at `/api/health`. Vite proxies frontend requests to `/api` through to Express.
+The frontend is available at [http://localhost:5173](http://localhost:5173). The Express server runs at [http://localhost:3001](http://localhost:3001), with a health-check endpoint at `/api/health`. Vite proxies frontend requests to `/api` through to Express. The Employees, Inventory, and Sales routers are registered at `/api/employees`, `/api/inventory`, and `/api/sales`.
 
 ## Production
 
-Build the frontend and start the Express server:
+Build the TypeScript backend and frontend, then start the Express server:
 
 ```bash
 npm run build
 npm start
 ```
 
-The frontend build is written to `dist` and served by Express.
+The frontend build is written to `dist` and served by Express. The backend is compiled to `server/dist`. Production startup currently fails closed until a persistent PostgreSQL-backed session store is integrated; the in-memory session store is for development only.
 
-## Postgresql
-Docker-compose setuppi joka avaa kolme tyhjää postgresql database docker-composella 
-Käytetyt portit: 5432(master), 5433, 5434
-username: un1
-password: pw1
-(nää vaihdetaan tai laitetaan .enviin : )) 
+## Backend conventions
 
-vaatii docker-composen
+See [the shared backend infrastructure roadmap](docs/shared-backend-infrastructure-roadmap.md) and [API conventions](docs/backend-api-conventions.md) for middleware, authentication, RBAC, errors, route registration, configuration, and endpoint documentation conventions.
 
-kansiossa /postgres :
-`docker-compose up -d`
+## Local backend container
 
-alasajo 
-`docker compose down`
+Build and run the development container from this worktree:
 
-Jos muutoksia skeemassa ja tarvitaan uusi alustus, voidaan poistaa volumet
-`docker compose down -v`
+```bash
+docker build -t bean-counter-shared-backend:dev .
+docker run -d --name bean-counter-shared-backend-dev -p 3002:3001 bean-counter-shared-backend:dev
+```
 
+The container serves the API and built frontend at [http://localhost:3002](http://localhost:3002). Check `/api/health` for status and use `docker logs -f bean-counter-shared-backend-dev` to follow logs. Stop it with `docker stop bean-counter-shared-backend-dev`. This is a local development container using in-memory sessions; production startup remains disabled until persistent session storage is integrated.
+
+## Local PostgreSQL databases
+
+The Compose file at `postgres/docker-compose.yml` starts three local PostgreSQL databases on host ports 5432, 5433, and 5434. Local development credentials are defined in that Compose file (`un1`/`pw1`, `un2`/`pw2`, and `un3`/`pw3`); do not reuse them outside local development.
+
+Start them from the repository root:
+
+```bash
+docker compose -f postgres/docker-compose.yml up -d
+```
+
+Stop containers while preserving their data:
+
+```bash
+docker compose -f postgres/docker-compose.yml down
+```
+
+To remove the local database volumes and reinitialize from the SQL files, use `docker compose -f postgres/docker-compose.yml down -v`. This permanently deletes the local database data. The backend's PostgreSQL repositories and persistent session store are not integrated yet.

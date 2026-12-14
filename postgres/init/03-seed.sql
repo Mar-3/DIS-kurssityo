@@ -1,4 +1,4 @@
--- Seedi dataa 
+-- Seedi dataa
 INSERT INTO app.useraccount (username, email, passwordhash)
 VALUES
 (
