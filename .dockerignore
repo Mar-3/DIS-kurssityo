@@ -1,0 +1,10 @@
+.git
+.worktrees
+node_modules
+dist
+server/dist
+coverage
+*.log
+.env
+.env.*
+!.env.example
