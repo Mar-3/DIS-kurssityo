@@ -1,0 +1,44 @@
+
+services:
+  database1:
+    image: postgres:latest
+    container_name: database1
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: un1 
+      POSTGRES_PASSWORD: pw1
+      POSTGRES_DB: db1
+    volumes:
+      - db1_data:/var/lib/postgresql
+      - ./init:/docker-entrypoint-initdb.d:ro
+  database2:
+    image: postgres:latest
+    container_name: database2
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: un2
+      POSTGRES_PASSWORD: pw2
+      POSTGRES_DB: db2
+    volumes:
+      - db2_data:/var/lib/postgresql
+      - ./init:/docker-entrypoint-initdb.d:ro
+  database3:
+    image: postgres:latest
+    container_name: database3
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_USER: un3
+      POSTGRES_PASSWORD: pw3
+      POSTGRES_DB: db3
+    volumes:
+      - db3_data:/var/lib/postgresql
+      - ./init:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  db1_data:
+  db2_data:
+  db3_data:
+
