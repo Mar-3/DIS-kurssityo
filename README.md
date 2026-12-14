@@ -38,3 +38,21 @@ docker run -d --name bean-counter-shared-backend-dev -p 3002:3001 bean-counter-s
 ```
 
 The container serves the API and built frontend at [http://localhost:3002](http://localhost:3002). Check `/api/health` for status and use `docker logs -f bean-counter-shared-backend-dev` to follow logs. Stop it with `docker stop bean-counter-shared-backend-dev`. This is a local development container using in-memory sessions; production startup remains disabled until persistent session storage is integrated.
+
+## Local PostgreSQL databases
+
+The Compose file at `postgres/docker-compose.yml` starts three local PostgreSQL databases on host ports 5432, 5433, and 5434. Local development credentials are defined in that Compose file (`un1`/`pw1`, `un2`/`pw2`, and `un3`/`pw3`); do not reuse them outside local development.
+
+Start them from the repository root:
+
+```bash
+docker compose -f postgres/docker-compose.yml up -d
+```
+
+Stop containers while preserving their data:
+
+```bash
+docker compose -f postgres/docker-compose.yml down
+```
+
+To remove the local database volumes and reinitialize from the SQL files, use `docker compose -f postgres/docker-compose.yml down -v`. This permanently deletes the local database data. The backend's PostgreSQL repositories and persistent session store are not integrated yet.
