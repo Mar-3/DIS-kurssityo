@@ -10,7 +10,7 @@ import { authenticate } from "./http/middleware/authenticate.js";
 import { requirePermissions, requireRoles } from "./http/middleware/authorize.js";
 import type { ModuleContext } from "./modules/module-context.js";
 import { createEmployeesRouter } from "./modules/employees/index.js";
-import { createInventoryRouter } from "./modules/inventory/index.js";
+import { createInventoryModule } from "./modules/inventory/index.js";
 import { createSalesRouter } from "./modules/sales/index.js";
 
 const config = loadConfig();
@@ -35,6 +35,7 @@ const moduleContext: ModuleContext = {
   requireRoles: (roles) => requireRoles(roles, logger),
   requirePermissions: (permissions) => requirePermissions(permissions, logger),
 };
+const inventoryModule = createInventoryModule(moduleContext);
 const clientDist = resolve(fileURLToPath(new URL("../../dist", import.meta.url)));
 const app = createApp({
   config,
@@ -42,7 +43,7 @@ const app = createApp({
   clientDist,
   modules: {
     employees: createEmployeesRouter(moduleContext),
-    inventory: createInventoryRouter(moduleContext),
+    inventory: inventoryModule.router,
     sales: createSalesRouter(moduleContext),
   },
 });
