@@ -17,14 +17,13 @@ The frontend is available at [http://localhost:5173](http://localhost:5173). The
 
 The plain HTML-based UI exercises product creation and listing, stock adjustments, reorder levels, suppliers, supply orders, and delivery receiving. Inventory data is in memory and starts empty, so create a product before testing stock or purchasing flows.
 
-Employee login and role resolution are not integrated yet. To enable the local demo warehouse session, set `INVENTORY_DEMO_MODE=true` before starting the development server. In PowerShell:
+Employee login and role resolution are not integrated yet. To enable the local demo warehouse session and start both development servers, run:
 
-```powershell
-$env:INVENTORY_DEMO_MODE = "true"
-npm run dev
+```bash
+npm run dev:inventory
 ```
 
-The demo session endpoint is mounted only in development mode, accepts loopback connections only, and grants the demo user Inventory permissions for manual testing. Leave the option unset for normal development.
+The demo session endpoint is mounted only in development mode, accepts loopback connections only, and grants the demo user Inventory permissions for manual testing. `npm run dev` starts the servers without enabling the demo session.
 
 ## Production
 

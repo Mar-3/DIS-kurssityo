@@ -11,7 +11,16 @@ async function api(path, { method = 'GET', body, headers = {} } = {}) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = response.status === 204 ? {} : await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error?.message ?? `${response.status} ${response.statusText}`);
+  if (!response.ok) {
+    const error = payload.error;
+    const message = typeof error === 'string'
+      ? error
+      : error?.message ?? `${response.status} ${response.statusText}`;
+    const details = Array.isArray(error?.details)
+      ? error.details.map(({ field, issue }) => `${field ? `${field}: ` : ''}${issue}`).join(' ')
+      : '';
+    throw new Error([message, details].filter(Boolean).join(' '));
+  }
   return payload.data ?? payload;
 }
 
@@ -171,7 +180,7 @@ export default function App() {
           <fieldset disabled={!canUse}>
             <legend>Create product</legend>
             <label>Name <input name="name" required /></label>{' '}
-            <label>EAN <input name="ean" required /></label>{' '}
+            <label>EAN <input name="ean" defaultValue="4006381333931" required /></label>{' '}
             <label>Buy-in price <input name="buyInPrice" type="number" min="0" step="0.01" required /></label>{' '}
             <label>Sale price <input name="salePrice" type="number" min="0" step="0.01" required /></label>{' '}
             <label>Currency <input name="currency" defaultValue="EUR" maxLength="3" required /></label>{' '}

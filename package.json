@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:inventory": "concurrently -k \"npm:dev:server:inventory\" \"npm:dev:client\"",
+    "dev:server:inventory": "node --env-file-if-exists=.env --import ./scripts/enable-inventory-demo.js --import tsx --watch server/src/main.ts",
     "dev:client": "vite --host 127.0.0.1",
     "dev:server": "tsx watch server/src/main.ts",
     "build:server": "tsc -p server/tsconfig.json",
