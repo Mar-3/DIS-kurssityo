@@ -17,6 +17,15 @@ The frontend is available at [http://localhost:5173](http://localhost:5173). The
 
 Sales is mounted in the shared backend at `/api/sales` and uses in-memory repositories for local development. The shared development container runs at port 3002. The catalog and cart APIs require a valid session and their Sales permissions; checkout, order reads, payments, and receipts also require the corresponding permission. Employee login/role resolution is not connected yet, so protected Sales routes return `401` until that module is integrated.
 
+The frontend is a plain functional Sales checkout for exercising the API. To enable its local demo cashier session, start the dev server with `SALES_DEMO_MODE=true` set in the environment. For PowerShell:
+
+```powershell
+$env:SALES_DEMO_MODE = "true"
+npm run dev
+```
+
+The demo session endpoint is mounted only in development mode and accepts requests only over a loopback connection. It grants the demo cashier the Sales permissions for local manual testing. Leave this option unset for normal development; it does not enable authentication in production. The page can add sample products to a cart, change or remove quantities, create an order, confirm cash payment, and display the issued receipt. All sales data remains in memory and resets when the server stops.
+
 Once authenticated, the catalog response has the shared `{ "data": ... }` envelope:
 
 ```powershell
