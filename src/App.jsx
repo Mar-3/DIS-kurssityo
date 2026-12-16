@@ -123,7 +123,7 @@ export default function App() {
             <label>Password <input name="password" type="password" autoComplete="current-password" required /></label>{' '}
             <button disabled={busy}>Log in</button>
           </form>
-          <p>After starting the employee database and running <code>npm run seed</code>, demo accounts use password <code>pass123</code>. For example: <code>admin1</code> or <code>manager1</code>.</p>
+          <p>In the in-memory demo (<code>npm run dev:employees</code>), use password <code>pass123</code> with <code>admin1</code>, <code>manager1</code>, <code>warehouse1</code>, <code>cashier1</code>, or <code>support1</code>. Demo changes reset when the server restarts. To use PostgreSQL instead, start the databases and run <code>npm run seed</code>.</p>
         </section>
       ) : (
         <>
