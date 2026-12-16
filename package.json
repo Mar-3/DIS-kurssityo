@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:sales": "concurrently -k \"npm:dev:server:sales\" \"npm:dev:client\"",
     "dev:client": "vite --host 127.0.0.1",
+    "dev:server:sales": "node --env-file-if-exists=.env --import ./scripts/enable-sales-demo.js --import tsx --watch server/src/main.ts",
     "dev:server": "tsx watch server/src/main.ts",
     "build:server": "tsc -p server/tsconfig.json",
     "test:server": "tsx --test server/tests",
