@@ -11,7 +11,9 @@ npm install
 npm run dev
 ```
 
-The frontend is available at [http://localhost:5173](http://localhost:5173). The Express server runs at [http://localhost:3001](http://localhost:3001), with a health-check endpoint at `/api/health`. Vite proxies frontend requests to `/api` through to Express. The Employees, Inventory, and Sales routers are registered at `/api/employees`, `/api/inventory`, and `/api/sales`.
+The frontend is available at [http://localhost:5173](http://localhost:5173). The Express server runs at [http://localhost:3001](http://localhost:3001), with a health-check endpoint at `/api/health`. Vite proxies frontend requests to `/api` through to Express. Employees, Inventory, and Sales use the shared Express app, session service, middleware, and route registration at `/api/employees`, `/api/inventory`, and `/api/sales`.
+
+Run all three local demos together with `npm run dev:integration`. The module selector switches between their test screens. Employee demo accounts are `admin1`, `manager1`, `warehouse1`, `cashier1`, and `support1`, each with password `pass123`. Demo accounts and data are in memory and reset when the server restarts.
 
 ## Inventory test UI
 
@@ -24,6 +26,27 @@ npm run dev:inventory
 ```
 
 The demo session endpoint is mounted only in development mode, accepts loopback connections only, and grants the demo user Inventory permissions for manual testing. `npm run dev` starts the servers without enabling the demo session.
+## Sales module
+
+Sales is mounted in the shared backend at `/api/sales` and uses in-memory repositories for local development. The shared development container runs at port 3002. The catalog and cart APIs require a valid session and their Sales permissions; checkout, order reads, payments, and receipts also require the corresponding permission. Employee login/role resolution is not connected yet, so protected Sales routes return `401` until that module is integrated.
+
+The frontend is a plain functional Sales checkout for exercising the API. To enable its local demo cashier session, start the dev server with `SALES_DEMO_MODE=true` set in the environment. For PowerShell:
+
+```powershell
+$env:SALES_DEMO_MODE = "true"
+npm run dev
+```
+
+The demo session endpoint is mounted only in development mode and accepts requests only over a loopback connection. It grants the demo cashier the Sales permissions for local manual testing. Leave this option unset for normal development; it does not enable authentication in production. The page can add sample products to a cart, change or remove quantities, create an order, confirm cash payment, and display the issued receipt. All sales data remains in memory and resets when the server stops.
+
+Once authenticated, the catalog response has the shared `{ "data": ... }` envelope:
+
+```powershell
+Invoke-RestMethod http://localhost:3002/api/health
+Invoke-RestMethod http://localhost:3002/api/sales/products/4006381333931
+```
+
+Cart, order, payment, and receipt data is temporary and resets when the server stops. The Sales module remains independent of PostgreSQL and real card processing at this stage.
 
 ## Production
 

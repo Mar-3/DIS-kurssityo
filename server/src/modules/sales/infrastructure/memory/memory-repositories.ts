@@ -1,0 +1,140 @@
+import type {
+  CartRepository,
+  CardPaymentProvider,
+  OrderRepository,
+  OutboxRepository,
+  PaymentRepository,
+  ProductCatalogRepository,
+  ReceiptRepository,
+} from "../../application/ports.js";
+import type { CartItem, CustomerOrder, Id, Payment, Product, Receipt, SaleCompletedEvent, ShoppingCart } from "../../domain/models.js";
+
+export class MemoryProductCatalogRepository implements ProductCatalogRepository {
+  private readonly products: Map<string, Product>;
+
+  constructor(products: readonly Product[]) {
+    this.products = new Map(products.map((product) => [product.ean, { ...product }]));
+  }
+
+  async findByEan(ean: string): Promise<Product | null> {
+    const product = this.products.get(ean);
+    return product ? { ...product } : null;
+  }
+
+  async replace(product: Product): Promise<void> {
+    this.products.set(product.ean, { ...product });
+  }
+}
+
+export class MemoryCartRepository implements CartRepository {
+  private readonly carts = new Map<Id, ShoppingCart>();
+
+  async create(cart: ShoppingCart): Promise<void> {
+    this.carts.set(cart.id, cloneCart(cart));
+  }
+
+  async findById(cartId: Id): Promise<ShoppingCart | null> {
+    const cart = this.carts.get(cartId);
+    return cart ? cloneCart(cart) : null;
+  }
+
+  async save(cart: ShoppingCart): Promise<void> {
+    this.carts.set(cart.id, cloneCart(cart));
+  }
+}
+
+export class MemoryOrderRepository implements OrderRepository {
+  private readonly orders = new Map<Id, CustomerOrder>();
+
+  async create(order: CustomerOrder): Promise<void> {
+    this.orders.set(order.id, cloneOrder(order));
+  }
+
+  async findById(orderId: Id): Promise<CustomerOrder | null> {
+    const order = this.orders.get(orderId);
+    return order ? cloneOrder(order) : null;
+  }
+
+  async findByIdempotencyKey(scope: string, key: string): Promise<CustomerOrder | null> {
+    const order = [...this.orders.values()].find((candidate) => candidate.employeeId === scope && candidate.idempotencyKey === key);
+    return order ? cloneOrder(order) : null;
+  }
+
+  async save(order: CustomerOrder): Promise<void> {
+    this.orders.set(order.id, cloneOrder(order));
+  }
+}
+
+export class MemoryPaymentRepository implements PaymentRepository {
+  private readonly payments = new Map<Id, Payment>();
+
+  async create(payment: Payment): Promise<void> {
+    this.payments.set(payment.id, { ...payment });
+  }
+
+  async findById(paymentId: Id): Promise<Payment | null> {
+    const payment = this.payments.get(paymentId);
+    return payment ? { ...payment } : null;
+  }
+
+  async findByOrderId(orderId: Id): Promise<Payment[]> {
+    return [...this.payments.values()].filter((payment) => payment.orderId === orderId).map((payment) => ({ ...payment }));
+  }
+
+  async findByIdempotencyKey(scope: string, key: string): Promise<Payment | null> {
+    const payment = [...this.payments.values()].find((candidate) => candidate.idempotencyScope === scope && candidate.idempotencyKey === key);
+    return payment ? { ...payment } : null;
+  }
+
+  async save(payment: Payment): Promise<void> {
+    this.payments.set(payment.id, { ...payment });
+  }
+}
+
+export class MemoryReceiptRepository implements ReceiptRepository {
+  private readonly receipts = new Map<Id, Receipt>();
+
+  async create(receipt: Receipt): Promise<void> {
+    this.receipts.set(receipt.orderId, cloneReceipt(receipt));
+  }
+
+  async findByOrderId(orderId: Id): Promise<Receipt | null> {
+    const receipt = this.receipts.get(orderId);
+    return receipt ? cloneReceipt(receipt) : null;
+  }
+}
+
+export class MemoryOutboxRepository implements OutboxRepository {
+  private readonly events = new Map<Id, SaleCompletedEvent>();
+
+  async append(event: SaleCompletedEvent): Promise<void> {
+    if (!this.events.has(event.id)) this.events.set(event.id, { ...event, lines: event.lines.map((line) => ({ ...line })) });
+  }
+
+  async list(): Promise<SaleCompletedEvent[]> {
+    return [...this.events.values()].map((event) => ({ ...event, lines: event.lines.map((line) => ({ ...line })) }));
+  }
+}
+
+export class MemoryCardPaymentProvider implements CardPaymentProvider {
+  constructor(private readonly result: "pending" | "processing" | "succeeded" | "failed" = "pending") {}
+
+  async initiate(input: { orderId: Id; amountMinor: number; currency: string; idempotencyKey: string }) {
+    return {
+      providerReference: `mock-${input.orderId}-${input.idempotencyKey}`,
+      status: this.result,
+    };
+  }
+}
+
+function cloneCart(cart: ShoppingCart): ShoppingCart {
+  return { ...cart, items: cart.items.map((item: CartItem) => ({ ...item })) };
+}
+
+function cloneOrder(order: CustomerOrder): CustomerOrder {
+  return { ...order, items: order.items.map((item) => ({ ...item })) };
+}
+
+function cloneReceipt(receipt: Receipt): Receipt {
+  return { ...receipt, items: receipt.items.map((item) => ({ ...item })) };
+}

@@ -12,7 +12,9 @@ import type { ModuleContext } from "./modules/module-context.js";
 import { createEmployeesRouter } from "./modules/employees/index.js";
 import { createInventoryModule } from "./modules/inventory/index.js";
 import { createSalesRouter } from "./modules/sales/index.js";
+import { resolveEmployeeAuthorization } from "./modules/employees/index.js";
 import { inventoryPermissions } from "./modules/inventory/inventory-permissions.js";
+import { salesPermissions } from "./modules/sales/permissions.js";
 
 const config = loadConfig();
 if (config.environment === "production") {
@@ -30,7 +32,16 @@ const authResolver = {
         permissions: Object.values(inventoryPermissions),
       };
     }
-    // Employee identity and role resolution are integrated by the Employees module.
+    if (config.environment === "development" && process.env.SALES_DEMO_MODE === "true" && userId === "sales-demo-cashier") {
+      return {
+        userId,
+        roles: ["cashier"] as const,
+        permissions: Object.values(salesPermissions),
+      };
+    }
+    if (config.environment === "development" && process.env.EMPLOYEES_DEMO_MODE === "true") {
+      return resolveEmployeeAuthorization(userId);
+    }
     return null;
   },
 };
