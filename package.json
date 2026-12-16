@@ -10,7 +10,7 @@
     "dev:server:sales": "node --env-file-if-exists=.env --import ./scripts/enable-sales-demo.js --import tsx --watch server/src/main.ts",
     "dev:server": "tsx watch server/src/main.ts",
     "build:server": "tsc -p server/tsconfig.json",
-    "test:server": "tsx --test server/tests",
+    "test:server": "tsx --test server/tests/*.test.ts",
     "build": "npm run build:server && vite build",
     "start": "node server/dist/main.js"
   },
