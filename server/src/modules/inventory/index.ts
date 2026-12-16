@@ -12,6 +12,8 @@ import {
   RecordingInventoryAuditRecorder,
 } from "./infrastructure/memory/integration-fakes.js";
 import { createInventoryRoutes } from "./http/inventory.routes.js";
+import { getCookieToken } from "../../http/sessions/cookies.js";
+import { establishVerifiedSession } from "../../shared/auth/session-controller.js";
 import type { CatalogChangePublisher, InventoryAuditRecorder, SalesReceiptReader } from "./contracts/events.js";
 import type { InventoryOutboxRepository } from "./contracts/outbox.js";
 
@@ -60,6 +62,27 @@ export function createInventoryModule(context: ModuleContext, options: Inventory
   };
   const service = new DefaultInventoryService(repository, undefined, undefined, salesReceiptReader, queueCatalogEvent);
   const router = Router();
+  if (context.config.environment === "development" && process.env.INVENTORY_DEMO_MODE === "true") {
+    router.post("/demo-session", async (request, response, next) => {
+      const remoteAddress = request.socket.remoteAddress;
+      if (remoteAddress !== "127.0.0.1" && remoteAddress !== "::1" && remoteAddress !== "::ffff:127.0.0.1") {
+        response.status(403).json({ error: { code: "DEMO_SESSION_LOCAL_ONLY", message: "The demo session is available only from this computer." } });
+        return;
+      }
+      try {
+        await establishVerifiedSession(
+          "inventory-demo-warehouse-employee",
+          getCookieToken(request, context.config.session.cookieName) ?? undefined,
+          response,
+          context.config,
+          context.sessions,
+        );
+        response.json({ data: { userId: "inventory-demo-warehouse-employee", mode: "development-demo" } });
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
   router.use(createInventoryRoutes(context, service, auditRecorder));
   return {
     router,

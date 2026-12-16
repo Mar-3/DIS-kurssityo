@@ -13,6 +13,19 @@ npm run dev
 
 The frontend is available at [http://localhost:5173](http://localhost:5173). The Express server runs at [http://localhost:3001](http://localhost:3001), with a health-check endpoint at `/api/health`. Vite proxies frontend requests to `/api` through to Express. The Employees, Inventory, and Sales routers are registered at `/api/employees`, `/api/inventory`, and `/api/sales`.
 
+## Inventory test UI
+
+The plain HTML-based UI exercises product creation and listing, stock adjustments, reorder levels, suppliers, supply orders, and delivery receiving. Inventory data is in memory and starts empty, so create a product before testing stock or purchasing flows.
+
+Employee login and role resolution are not integrated yet. To enable the local demo warehouse session, set `INVENTORY_DEMO_MODE=true` before starting the development server. In PowerShell:
+
+```powershell
+$env:INVENTORY_DEMO_MODE = "true"
+npm run dev
+```
+
+The demo session endpoint is mounted only in development mode, accepts loopback connections only, and grants the demo user Inventory permissions for manual testing. Leave the option unset for normal development.
+
 ## Production
 
 Build the TypeScript backend and frontend, then start the Express server:

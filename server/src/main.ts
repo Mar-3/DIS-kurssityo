@@ -12,6 +12,7 @@ import type { ModuleContext } from "./modules/module-context.js";
 import { createEmployeesRouter } from "./modules/employees/index.js";
 import { createInventoryModule } from "./modules/inventory/index.js";
 import { createSalesRouter } from "./modules/sales/index.js";
+import { inventoryPermissions } from "./modules/inventory/inventory-permissions.js";
 
 const config = loadConfig();
 if (config.environment === "production") {
@@ -21,7 +22,14 @@ if (config.environment === "production") {
 const logger = createConsoleLogger(config.environment);
 const sessionStore = new InMemorySessionStore();
 const authResolver = {
-  async resolveUser(_userId: string) {
+  async resolveUser(userId: string) {
+    if (config.environment === "development" && process.env.INVENTORY_DEMO_MODE === "true" && userId === "inventory-demo-warehouse-employee") {
+      return {
+        userId,
+        roles: ["warehouse_employee"] as const,
+        permissions: Object.values(inventoryPermissions),
+      };
+    }
     // Employee identity and role resolution are integrated by the Employees module.
     return null;
   },
