@@ -26,6 +26,8 @@ npm run dev
 
 The React frontend is available at [http://localhost:5173](http://localhost:5173). The shared Express server runs at [http://localhost:3001](http://localhost:3001), with a health check at `/api/health` and the employee module under `/api/employees-module`.
 
+The plain employee test UI supports login/logout, employee listing and account creation for database administrators and sales managers, and audit-log viewing for database administrators. Start the databases, seed the sample accounts, and run `npm run dev`. The seeded accounts use password `pass123`; usernames include `admin1`, `manager1`, `warehouse1`, `cashier1`, and `support1`.
+
 To seed sample employee accounts:
 
 ```bash
