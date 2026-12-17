@@ -108,11 +108,11 @@ export class MemoryOutboxRepository implements OutboxRepository {
   private readonly events = new Map<Id, SaleCompletedEvent>();
 
   async append(event: SaleCompletedEvent): Promise<void> {
-    if (!this.events.has(event.id)) this.events.set(event.id, { ...event, lines: event.lines.map((line) => ({ ...line })) });
+    if (!this.events.has(event.eventId)) this.events.set(event.eventId, { ...event, items: event.items.map((item) => ({ ...item })) });
   }
 
   async list(): Promise<SaleCompletedEvent[]> {
-    return [...this.events.values()].map((event) => ({ ...event, lines: event.lines.map((line) => ({ ...line })) }));
+    return [...this.events.values()].map((event) => ({ ...event, items: event.items.map((item) => ({ ...item })) }));
   }
 }
 

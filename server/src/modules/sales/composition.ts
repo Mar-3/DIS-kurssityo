@@ -3,6 +3,7 @@ import type {
   CartRepository,
   Clock,
   IdGenerator,
+  InventorySalesPort,
   OrderRepository,
   OutboxRepository,
   PaymentRepository,
@@ -36,6 +37,7 @@ export interface SalesModuleOptions {
   receiptRepository?: ReceiptRepository;
   outboxRepository?: OutboxRepository;
   cardPaymentProvider?: CardPaymentProvider;
+  inventorySalesPort?: InventorySalesPort;
 }
 
 export function createSalesModule(options: SalesModuleOptions = {}) {
@@ -51,7 +53,7 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const productLookup = new ProductLookupService(productCatalog);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
   const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock);
-  const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock);
+  const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock, options.inventorySalesPort);
   const payments = new PaymentService(orderRepository, paymentRepository, ids, clock, completion, cardPaymentProvider);
   const receipts = new ReceiptService(orderRepository, receiptRepository);
 

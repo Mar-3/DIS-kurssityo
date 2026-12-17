@@ -54,6 +54,7 @@ export class CheckoutService {
     if (cart.status !== "open") throw new CartNotEditableError(input.cartId);
     if (cart.items.length === 0 || !cart.currency) throw new EmptyCartError(input.cartId);
 
+    // TODO: Add an Inventory availability/reservation port before payment; the replicated Sales catalog intentionally has no stock quantities.
     const refreshed = [];
     const changes: Array<{ ean: string; previousMinor: number; currentMinor: number }> = [];
     for (const item of cart.items) {
@@ -73,6 +74,7 @@ export class CheckoutService {
     const items: OrderItem[] = refreshed.map(({ item, current }) => ({
       id: this.ids.nextId(),
       orderId,
+      productId: current.productId,
       productEan: item.ean,
       productName: current.name,
       quantity: item.quantity,

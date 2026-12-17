@@ -12,8 +12,6 @@ import {
   RecordingInventoryAuditRecorder,
 } from "./infrastructure/memory/integration-fakes.js";
 import { createInventoryRoutes } from "./http/inventory.routes.js";
-import { getCookieToken } from "../../http/sessions/cookies.js";
-import { establishVerifiedSession } from "../../shared/auth/session-controller.js";
 import type { CatalogChangePublisher, InventoryAuditRecorder, SalesReceiptReader } from "./contracts/events.js";
 import type { InventoryOutboxRepository } from "./contracts/outbox.js";
 
@@ -53,36 +51,17 @@ export function createInventoryModule(context: ModuleContext, options: Inventory
   const auditRecorder = options.auditRecorder ?? new RecordingInventoryAuditRecorder();
   const catalogOutbox = options.catalogOutbox ?? new InMemoryInventoryOutbox();
   const salesReceiptReader = options.salesReceiptReader ?? new EmptySalesReceiptReader();
+  const catalogOutboxDispatcher = new CatalogOutboxDispatcher(catalogOutbox, catalogPublisher);
   // The memory path stages publication after a memory write. A PostgreSQL
   // adapter must persist the catalog row and outbox record in one transaction.
   const queueCatalogEvent = {
     async publish(event: import("./contracts/events.js").CatalogProductChangedEvent) {
       await catalogOutbox.enqueue(event, new Date().toISOString());
+      await catalogOutboxDispatcher.dispatchBatch(1);
     },
   };
   const service = new DefaultInventoryService(repository, undefined, undefined, salesReceiptReader, queueCatalogEvent);
   const router = Router();
-  if (context.config.environment === "development" && process.env.INVENTORY_DEMO_MODE === "true") {
-    router.post("/demo-session", async (request, response, next) => {
-      const remoteAddress = request.socket.remoteAddress;
-      if (remoteAddress !== "127.0.0.1" && remoteAddress !== "::1" && remoteAddress !== "::ffff:127.0.0.1") {
-        response.status(403).json({ error: { code: "DEMO_SESSION_LOCAL_ONLY", message: "The demo session is available only from this computer." } });
-        return;
-      }
-      try {
-        await establishVerifiedSession(
-          "inventory-demo-warehouse-employee",
-          getCookieToken(request, context.config.session.cookieName) ?? undefined,
-          response,
-          context.config,
-          context.sessions,
-        );
-        response.json({ data: { userId: "inventory-demo-warehouse-employee", mode: "development-demo" } });
-      } catch (error) {
-        next(error);
-      }
-    });
-  }
   router.use(createInventoryRoutes(context, service, auditRecorder));
   return {
     router,
@@ -91,7 +70,7 @@ export function createInventoryModule(context: ModuleContext, options: Inventory
     catalogPublisher,
     auditRecorder,
     catalogOutbox,
-    catalogOutboxDispatcher: new CatalogOutboxDispatcher(catalogOutbox, catalogPublisher),
+    catalogOutboxDispatcher,
   };
 }
 

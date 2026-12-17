@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { notifySessionExpired } from './auth/session-events.js';
 
 const products = [
   { ean: '4006381333931', name: 'Organic coffee beans 250 g' },
@@ -18,6 +19,7 @@ async function api(path, options = {}) {
     },
   });
   const body = await response.json().catch(() => ({}));
+  if (response.status === 401) notifySessionExpired();
   if (!response.ok) throw new Error(body.error?.message ?? `Request failed (${response.status})`);
   return body.data;
 }
@@ -26,12 +28,12 @@ function SalesApp() {
   const [cart, setCart] = useState(null);
   const [order, setOrder] = useState(null);
   const [receipt, setReceipt] = useState(null);
+  const [cashChangeMinor, setCashChangeMinor] = useState(null);
   const [customerId, setCustomerId] = useState('walk-in-customer');
   const [ean, setEan] = useState(products[0].ean);
   const [quantity, setQuantity] = useState(1);
   const [cash, setCash] = useState('');
-  const [session, setSession] = useState(false);
-  const [message, setMessage] = useState('Start a demo session to begin testing sales.');
+  const [message, setMessage] = useState('Ready to start a sale.');
   const [busy, setBusy] = useState(false);
   const total = useMemo(() => cart?.totalMinor ?? 0, [cart]);
 
@@ -50,20 +52,13 @@ function SalesApp() {
     }
   }
 
-  async function startSession() {
-    const result = await run(() => api('/demo-session', { method: 'POST', body: '{}' }));
-    if (result) {
-      setSession(true);
-      await createCart();
-    }
-  }
-
   async function createCart() {
     const result = await run(() => api('/carts', { method: 'POST', body: '{}' }));
     if (result?.cart) {
       setCart(result.cart);
       setOrder(null);
       setReceipt(null);
+      setCashChangeMinor(null);
     }
   }
 
@@ -110,6 +105,7 @@ function SalesApp() {
     }));
     if (result?.receipt) {
       setReceipt(result.receipt);
+      setCashChangeMinor(result.payment?.changeMinor ?? 0);
       setOrder({ ...order, status: result.orderStatus });
     }
   }
@@ -118,7 +114,6 @@ function SalesApp() {
     <main className="page">
       <header className="topbar">
         <div><p className="eyebrow">BEAN COUNTER / SALES MODULE</p><h1>Point of sale</h1></div>
-        <button className="secondary" onClick={startSession} disabled={busy}>Start demo session</button>
       </header>
 
       <div className="notice" role="status">{message}</div>
@@ -146,16 +141,16 @@ function SalesApp() {
         </section>
 
         <section className="panel cart-panel">
-          <div className="section-heading"><div><p className="eyebrow">02 / CART</p><h2>Current sale</h2></div><button className="text-button" onClick={createCart} disabled={busy || !session}>New cart</button></div>
+          <div className="section-heading"><div><p className="eyebrow">02 / CART</p><h2>Current sale</h2></div><button className="text-button" onClick={createCart} disabled={busy}>New cart</button></div>
           <p className="cart-id">{cart ? `Cart ${cart.id.slice(0, 8)} · ${cart.status}` : 'No cart yet'}</p>
           {cart?.items.length ? <div className="cart-items">
             {cart.items.map((item) => <div className="cart-item" key={item.ean}>
               <div><strong>{item.productName}</strong><small>{money(item.unitPriceMinor)} each</small></div>
-              <input aria-label={`Quantity for ${item.productName}`} type="number" min="1" max="999" defaultValue={item.quantity} onBlur={(event) => {
-                if (Number(event.target.value) !== item.quantity) updateQuantity(item, event.target.value);
-              }} onKeyDown={(event) => {
-                if (event.key === 'Enter') event.currentTarget.blur();
-              }} disabled={busy || Boolean(order)} />
+              <div className="quantity-control" aria-label={`Quantity for ${item.productName}`}>
+                <button type="button" onClick={() => updateQuantity(item, item.quantity - 1)} disabled={busy || Boolean(order) || item.quantity <= 1} aria-label={`Decrease ${item.productName} quantity`}>−</button>
+                <span>Qty: {item.quantity}</span>
+                <button type="button" onClick={() => updateQuantity(item, item.quantity + 1)} disabled={busy || Boolean(order) || item.quantity >= 999} aria-label={`Increase ${item.productName} quantity`}>+</button>
+              </div>
               <strong>{money(item.lineTotalMinor)}</strong>
               <button className="remove" onClick={() => removeItem(item)} disabled={busy || Boolean(order)} aria-label={`Remove ${item.productName}`}>×</button>
             </div>)}
@@ -170,6 +165,7 @@ function SalesApp() {
 
       {order && <section className="panel payment-panel">
         <div className="section-heading"><div><p className="eyebrow">03 / PAYMENT</p><h2>Order {order.id.slice(0, 8)}</h2></div><span className="status">{order.status.replace('_', ' ')}</span></div>
+        {/* TODO(S-20): Add the POS card-payment flow and provider outcome handling; never collect raw card details here. */}
         <form className="payment-form" onSubmit={payCash}>
           <label>Cash received ({order.currency})
             <input type="number" min={order.totalMinor / 100} step="0.01" value={cash} onChange={(event) => setCash(event.target.value)} placeholder={(order.totalMinor / 100).toFixed(2)} required disabled={Boolean(receipt)} />
@@ -182,6 +178,7 @@ function SalesApp() {
         <p className="eyebrow">04 / RECEIPT</p><h2>Sale complete</h2>
         <div className="receipt-row"><span>Receipt</span><strong>{receipt.receiptNumber}</strong></div>
         <div className="receipt-row"><span>Payment</span><strong>{receipt.paymentMethod}</strong></div>
+        {cashChangeMinor !== null && <div className="receipt-row"><span>Change due</span><strong>{money(cashChangeMinor, receipt.currency)}</strong></div>}
         {receipt.items.map((item) => <div className="receipt-row" key={item.productEan}><span>{item.quantity} × {item.productName}</span><strong>{money(item.lineTotalMinor, receipt.currency)}</strong></div>)}
         <div className="receipt-row receipt-total"><span>Total</span><strong>{money(receipt.totalMinor, receipt.currency)}</strong></div>
       </section>}

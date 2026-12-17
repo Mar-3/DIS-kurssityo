@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { notifySessionExpired } from './auth/session-events.js';
 
 async function api(path, { method = 'GET', body, headers = {} } = {}) {
   const response = await fetch(`/api/inventory${path}`, {
@@ -11,6 +12,7 @@ async function api(path, { method = 'GET', body, headers = {} } = {}) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = response.status === 204 ? {} : await response.json().catch(() => ({}));
+  if (response.status === 401) notifySessionExpired();
   if (!response.ok) {
     const error = payload.error;
     const message = typeof error === 'string'
@@ -28,13 +30,12 @@ const idempotencyKey = () => crypto.randomUUID();
 const toMinorUnits = (value) => Math.round(Number(value) * 100);
 
 function InventoryApp() {
-  const [session, setSession] = useState(false);
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [productId, setProductId] = useState('');
   const [supplierId, setSupplierId] = useState('');
   const [orderId, setOrderId] = useState('');
-  const [message, setMessage] = useState('Start a demo session to test inventory.');
+  const [message, setMessage] = useState('Loading inventory…');
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,13 +70,20 @@ function InventoryApp() {
     return data;
   }
 
-  async function startSession() {
-    const data = await run(() => api('/demo-session', { method: 'POST', body: {} }));
-    if (data) {
-      setSession(true);
-      await run(async () => ({ products: await refreshProducts(), suppliers: await refreshSuppliers() }));
-    }
-  }
+  useEffect(() => {
+    let active = true;
+    Promise.all([api('/products?limit=100'), api('/suppliers')]).then(([productData, supplierData]) => {
+      if (!active) return;
+      setProducts(productData.items);
+      setSuppliers(supplierData.items);
+      setProductId(productData.items[0]?.id ?? '');
+      setSupplierId(supplierData.items[0]?.id ?? '');
+      setMessage('Ready.');
+    }).catch((error) => {
+      if (active) setMessage(error.message);
+    });
+    return () => { active = false; };
+  }, []);
 
   async function createProduct(event) {
     event.preventDefault();
@@ -112,7 +120,7 @@ function InventoryApp() {
     const data = await run(() => api(`/products/${encodeURIComponent(productId)}/reorder-level`, {
       method: 'PUT', body: { minimumQuantity: Number(form.get('minimumQuantity')) },
     }));
-    if (data) await run(() => api('/reorder-items'));
+    if (data) await run(refreshProducts);
   }
 
   async function createSupplier(event) {
@@ -163,13 +171,12 @@ function InventoryApp() {
     if (data) await run(refreshProducts);
   }
 
-  const canUse = session && !busy;
+  const canUse = !busy;
 
   return (
     <main>
       <header>
         <h1>Inventory module</h1>
-        <button type="button" onClick={startSession} disabled={busy}>Start demo session</button>
         <p role="status">{message}</p>
       </header>
 

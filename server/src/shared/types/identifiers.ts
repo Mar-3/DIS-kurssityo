@@ -10,6 +10,8 @@ export type Permission = string & { readonly __permission: unique symbol };
 
 export interface UserAuthorization {
   readonly userId: string;
+  /** Stable Employees-owned ID used for module records and audit attribution. */
+  readonly employeeId?: string;
   readonly roles: readonly EmployeeRole[];
   readonly permissions: readonly Permission[];
 }

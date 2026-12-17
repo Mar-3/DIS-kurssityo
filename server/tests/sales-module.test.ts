@@ -113,8 +113,8 @@ test("cart creation sets its expiry and adding the same product updates quantity
 test("cart rejects invalid, inactive, missing, and mixed-currency products", async () => {
   const products: Product[] = [
     ...sampleProducts,
-    { ean: "4006381333955", name: "Imported product", unitPriceMinor: 200, currency: "USD", active: true },
-    { ean: "4006381333948", name: "Inactive product", unitPriceMinor: 100, currency: "EUR", active: false },
+    { productId: "product-5", ean: "4006381333955", name: "Imported product", unitPriceMinor: 200, currency: "USD", active: true },
+    { productId: "product-6", ean: "4006381333948", name: "Inactive product", unitPriceMinor: 100, currency: "EUR", active: false },
   ];
   const sales = fixture(products);
   const cart = await sales.carts.create();
@@ -192,7 +192,7 @@ test("checkout refuses empty carts and carts whose catalog price changed", async
 
   const cart = await sales.carts.create("customer-1");
   await sales.carts.addItem(cart.id, EAN, 1);
-  await sales.catalog.replace({ ean: EAN, name: "Organic coffee beans 250 g", unitPriceMinor: 700, currency: "EUR", active: true });
+  await sales.catalog.replace({ productId: "product-1", ean: EAN, name: "Organic coffee beans 250 g", unitPriceMinor: 700, currency: "EUR", active: true });
   await assert.rejects(sales.checkout.checkout({
     cartId: cart.id,
     customerId: "customer-1",

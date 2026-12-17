@@ -1,4 +1,5 @@
 import type { CurrencyCode, InventoryId, Product, WarehouseReceiptSummary } from "../domain/models.js";
+import type { SaleCompletedEvent as SharedSaleCompletedEvent } from "../../../shared/contracts/sale-completed.js";
 
 export interface CatalogProductChangedEvent {
   readonly eventId: InventoryId;
@@ -39,13 +40,7 @@ export interface CatalogChangePublisher {
   publish(event: CatalogProductChangedEvent): Promise<void>;
 }
 
-export interface SaleCompletedEvent {
-  readonly eventId: InventoryId;
-  readonly schemaVersion: 1;
-  readonly saleId: InventoryId;
-  readonly occurredAt: string;
-  readonly items: readonly { readonly productId: InventoryId; readonly quantity: number }[];
-}
+export type SaleCompletedEvent = SharedSaleCompletedEvent;
 
 export interface InventoryAuditEvent {
   readonly eventId: InventoryId;

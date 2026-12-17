@@ -1,8 +1,11 @@
+import type { SaleCompletedEvent as SharedSaleCompletedEvent } from "../../../shared/contracts/sale-completed.js";
+
 export type Id = string;
 export type CurrencyCode = string;
 export type MinorUnits = number;
 
 export interface Product {
+  productId: Id;
   ean: string;
   name: string;
   unitPriceMinor: MinorUnits;
@@ -36,6 +39,7 @@ export interface ShoppingCart {
 export interface OrderItem {
   id: Id;
   orderId: Id;
+  productId: Id;
   productEan: string;
   productName: string;
   quantity: number;
@@ -118,11 +122,4 @@ export interface SaleEmployeeReference {
   displayNameSnapshot?: string;
 }
 
-export interface SaleCompletedEvent {
-  id: Id;
-  type: "sales.sale-completed";
-  version: 1;
-  occurredAt: string;
-  orderId: Id;
-  lines: Array<{ ean: string; quantity: number }>;
-}
+export type SaleCompletedEvent = SharedSaleCompletedEvent;

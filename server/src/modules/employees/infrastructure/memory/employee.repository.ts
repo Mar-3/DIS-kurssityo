@@ -1,0 +1,81 @@
+import type { EmployeeRole } from "../../../../shared/types/identifiers.js";
+import { hashDemoPassword } from "../../application/password-hasher.js";
+import { EmployeeConflictError } from "../../application/ports.js";
+import type {
+  CreatedEmployee,
+  EmployeeAuditEvent,
+  EmployeeAuditRepository,
+  EmployeeAuthorizationRecord,
+  EmployeeLoginRecord,
+  EmployeeRepository,
+  EmployeeSummary,
+  NewEmployeeRecord,
+} from "../../application/ports.js";
+
+interface EmployeeAccountRecord extends EmployeeLoginRecord {}
+
+const demoAccounts: EmployeeAccountRecord[] = [
+  { employeeId: 1, userId: "employee-1", username: "admin1", passwordHash: hashDemoPassword("pass123"), role: "database_administrator", firstName: "Admin", lastName: "Root", email: "admin@beancounter.fi", accountActive: true, employeeActive: true },
+  { employeeId: 2, userId: "employee-2", username: "manager1", passwordHash: hashDemoPassword("pass123"), role: "sales_manager", firstName: "Sanna", lastName: "Johtaja", email: "sanna.j@beancounter.fi", accountActive: true, employeeActive: true },
+  { employeeId: 3, userId: "employee-3", username: "warehouse1", passwordHash: hashDemoPassword("pass123"), role: "warehouse_employee", firstName: "Mikko", lastName: "Varasto", email: "mikko.v@beancounter.fi", accountActive: true, employeeActive: true },
+  { employeeId: 4, userId: "employee-4", username: "cashier1", passwordHash: hashDemoPassword("pass123"), role: "cashier", firstName: "Jordan", lastName: "Diaz", email: "jordan.diaz@beancounter.fi", accountActive: true, employeeActive: true },
+  { employeeId: 5, userId: "employee-5", username: "support1", passwordHash: hashDemoPassword("pass123"), role: "customer_support", firstName: "Timo", lastName: "Tuki", email: "timo.t@beancounter.fi", accountActive: true, employeeActive: true },
+];
+
+export class InMemoryEmployeeRepository implements EmployeeRepository, EmployeeAuditRepository {
+  private readonly accounts: EmployeeAccountRecord[];
+  private readonly auditEvents: EmployeeAuditEvent[] = [];
+  private nextEmployeeId: number;
+
+  constructor(seed: readonly EmployeeLoginRecord[] = demoAccounts) {
+    this.accounts = seed.map((account) => ({ ...account }));
+    this.nextEmployeeId = Math.max(0, ...this.accounts.map(({ employeeId }) => employeeId)) + 1;
+  }
+
+  async findLoginByUsername(username: string): Promise<EmployeeLoginRecord | null> {
+    const account = this.accounts.find((candidate) => candidate.username.toLowerCase() === username.toLowerCase());
+    return account ? { ...account } : null;
+  }
+
+  async findAuthorizationByUserId(userId: string): Promise<EmployeeAuthorizationRecord | null> {
+    const account = this.accounts.find((candidate) => candidate.userId === userId);
+    if (!account) return null;
+    const { employeeId, username, role, accountActive, employeeActive } = account;
+    return { employeeId, userId, username, role, accountActive, employeeActive };
+  }
+
+  async listEmployees(): Promise<readonly EmployeeSummary[]> {
+    return this.accounts.map(({ employeeId, userId, username, email, role, firstName, lastName, employeeActive }) => ({
+      employeeId, userId, username, email, role, firstName, lastName, isActive: employeeActive,
+    }));
+  }
+
+  async createEmployee(input: NewEmployeeRecord): Promise<CreatedEmployee> {
+    const conflict = this.accounts.some((account) => account.username.toLowerCase() === input.username.toLowerCase()
+      || account.email.toLowerCase() === input.email.toLowerCase());
+    if (conflict) throw new EmployeeConflictError();
+    const employeeId = this.nextEmployeeId++;
+    const userId = `employee-${employeeId}`;
+    this.accounts.push({
+      employeeId,
+      userId,
+      username: input.username,
+      email: input.email,
+      passwordHash: input.passwordHash,
+      role: input.role as EmployeeRole,
+      firstName: input.firstName,
+      lastName: input.lastName,
+      accountActive: true,
+      employeeActive: true,
+    });
+    return { employeeId, userId };
+  }
+
+  async append(event: EmployeeAuditEvent): Promise<void> {
+    this.auditEvents.unshift({ ...event });
+  }
+
+  async listRecent(limit: number): Promise<readonly EmployeeAuditEvent[]> {
+    return this.auditEvents.slice(0, Math.max(0, limit)).map((event) => ({ ...event }));
+  }
+}

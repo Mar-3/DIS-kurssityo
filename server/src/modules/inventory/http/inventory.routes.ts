@@ -57,7 +57,7 @@ export function createInventoryRoutes(
       void auditRecorder.record({
         eventId: randomUUID(),
         schemaVersion: 1,
-        actorEmployeeId: actor.userId,
+        actorEmployeeId: actor.employeeId ?? actor.userId,
         action: `${request.method.toLowerCase()} ${resourceType}`,
         resourceType,
         resourceId,
@@ -131,7 +131,7 @@ export function createInventoryRoutes(
       if (!key?.trim() || key.length > 200) {
         throw new ValidationError([{ field: "Idempotency-Key", issue: "Header is required and must not exceed 200 characters." }]);
       }
-      const employeeId = request.auth?.userId;
+      const employeeId = request.auth?.employeeId;
       if (!employeeId) throw new AuthenticationError();
       const result = await service.adjustStock({ ...body, productId: params.productId, employeeId, idempotencyKey: key.trim() });
       if (result.replayed) response.setHeader("Idempotency-Replayed", "true");
@@ -220,7 +220,7 @@ export function createInventoryRoutes(
   ));
 
   router.post("/supply-orders", ...ordersManage, validatedHandler({ body: createSupplyOrderBody }, async (request, response, { body }) => {
-    const employeeId = request.auth?.userId;
+    const employeeId = request.auth?.employeeId;
     if (!employeeId) throw new AuthenticationError();
     const order = await service.createSupplyOrder({ ...body, createdByEmployeeId: employeeId });
     response.location(`/api/inventory/supply-orders/${encodeURIComponent(order.id)}`).status(201).json({ data: { order } });
@@ -246,7 +246,7 @@ export function createInventoryRoutes(
     if (!idempotencyKey?.trim() || idempotencyKey.length > 200) {
       throw new ValidationError([{ field: "Idempotency-Key", issue: "Header is required and must not exceed 200 characters." }]);
     }
-    const employeeId = request.auth?.userId;
+    const employeeId = request.auth?.employeeId;
     if (!employeeId) throw new AuthenticationError();
     const result = await service.receiveDelivery({ ...body, receivedByEmployeeId: employeeId, idempotencyKey: idempotencyKey.trim() });
     if (result.replayed) response.setHeader("Idempotency-Replayed", "true");

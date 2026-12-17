@@ -1,41 +1,64 @@
 
 services:
-  database1:
-    image: postgres:latest
+  employees:
+    image: postgres:16
     container_name: database1
     ports:
-      - "5432:5432"
+      - "${EMPLOYEES_HOST_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: un1
-      POSTGRES_PASSWORD: pw1
-      POSTGRES_DB: db1
+      POSTGRES_USER: ${EMPLOYEES_DB_USER:-un1}
+      POSTGRES_PASSWORD: ${EMPLOYEES_DB_PASSWORD:-pw1}
+      POSTGRES_DB: ${EMPLOYEES_DB_NAME:-db1}
     volumes:
       - db1_data:/var/lib/postgresql
-      - ./init:/docker-entrypoint-initdb.d:ro
-  database2:
-    image: postgres:latest
+      - ./init/employees:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  inventory:
+    image: postgres:16
     container_name: database2
     ports:
-      - "5433:5432"
+      - "${INVENTORY_HOST_PORT:-5433}:5432"
     environment:
-      POSTGRES_USER: un2
-      POSTGRES_PASSWORD: pw2
-      POSTGRES_DB: db2
+      POSTGRES_USER: ${INVENTORY_DB_USER:-un2}
+      POSTGRES_PASSWORD: ${INVENTORY_DB_PASSWORD:-pw2}
+      POSTGRES_DB: ${INVENTORY_DB_NAME:-db2}
+      INVENTORY_CATALOG_REPLICATION_USER: ${INVENTORY_CATALOG_REPLICATION_USER:-inventory_catalog_replicator}
+      INVENTORY_CATALOG_REPLICATION_PASSWORD: ${INVENTORY_CATALOG_REPLICATION_PASSWORD:-dev_catalog_replication_only}
+      INVENTORY_CATALOG_COPY_DATA: ${INVENTORY_CATALOG_COPY_DATA:-true}
+      INVENTORY_DB_NAME: ${INVENTORY_DB_NAME:-db2}
     volumes:
       - db2_data:/var/lib/postgresql
-      - ./init:/docker-entrypoint-initdb.d:ro
-  database3:
-    image: postgres:latest
+      - ./init/inventory:/docker-entrypoint-initdb.d:ro
+    command: ["postgres", "-c", "wal_level=logical"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  sales:
+    image: postgres:16
     container_name: database3
     ports:
-      - "5434:5432"
+      - "${SALES_HOST_PORT:-5434}:5432"
     environment:
-      POSTGRES_USER: un3
-      POSTGRES_PASSWORD: pw3
-      POSTGRES_DB: db3
+      POSTGRES_USER: ${SALES_DB_USER:-un3}
+      POSTGRES_PASSWORD: ${SALES_DB_PASSWORD:-pw3}
+      POSTGRES_DB: ${SALES_DB_NAME:-db3}
+      INVENTORY_CATALOG_REPLICATION_USER: ${INVENTORY_CATALOG_REPLICATION_USER:-inventory_catalog_replicator}
+      INVENTORY_CATALOG_REPLICATION_PASSWORD: ${INVENTORY_CATALOG_REPLICATION_PASSWORD:-dev_catalog_replication_only}
+      INVENTORY_CATALOG_COPY_DATA: ${INVENTORY_CATALOG_COPY_DATA:-true}
     volumes:
       - db3_data:/var/lib/postgresql
-      - ./init:/docker-entrypoint-initdb.d:ro
+      - ./init/sales:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
 volumes:
   db1_data:

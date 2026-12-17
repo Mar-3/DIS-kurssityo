@@ -45,6 +45,8 @@ export class PaymentService {
     if (await this.hasSuccessfulPayment(orderId)) throw new PaymentAlreadyFinalError(orderId);
 
     const now = this.clock.now().toISOString();
+    // TODO(S-21): Persist tender and change in the Sales schema and record drawer cash-in/cash-out,
+    // shift closeout, and discrepancies separately from the net sale amount.
     const payment: Payment = {
       id: this.ids.nextId(),
       orderId,

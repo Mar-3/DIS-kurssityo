@@ -7,6 +7,7 @@ import type {
   OutboxRepository,
   PaymentRepository,
   ReceiptRepository,
+  InventorySalesPort,
 } from "./ports.js";
 
 export class SaleCompletionService {
@@ -17,6 +18,7 @@ export class SaleCompletionService {
     private readonly outbox: OutboxRepository,
     private readonly ids: IdGenerator,
     private readonly clock: Clock,
+    private readonly inventory?: InventorySalesPort,
   ) {}
 
   async complete(orderId: Id, paymentId: Id): Promise<Receipt> {
@@ -28,6 +30,7 @@ export class SaleCompletionService {
 
     const existing = await this.receipts.findByOrderId(orderId);
     const now = this.clock.now().toISOString();
+    const completedAt = order.completedAt ?? now;
     const receipt: Receipt = existing ?? {
       id: this.ids.nextId(),
       orderId,
@@ -51,20 +54,21 @@ export class SaleCompletionService {
       ...order,
       status: "completed",
       paidAt: order.paidAt ?? payment.updatedAt,
-      completedAt: now,
+      completedAt,
     };
     const event: SaleCompletedEvent = {
-      id: `sale-completed-${order.id}`,
-      type: "sales.sale-completed",
-      version: 1,
-      occurredAt: now,
-      orderId,
-      lines: order.items.map((item) => ({ ean: item.productEan, quantity: item.quantity })),
+      eventId: `sale-completed-${order.id}`,
+      schemaVersion: 1,
+      saleId: order.id,
+      occurredAt: completedAt,
+      items: order.items.map((item) => ({ productId: item.productId, quantity: item.quantity })),
     };
 
     if (!existing) await this.receipts.create(receipt);
     await this.outbox.append(event);
     await this.orders.save(completedOrder);
+    // TODO: Inventory can fail after payment and completion are saved. Add durable outbox retries and a pending/reconciliation path for undeducted stock.
+    await this.inventory?.publish(event);
     return cloneReceipt(receipt);
   }
 }
