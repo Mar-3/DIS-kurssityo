@@ -1,0 +1,138 @@
+
+erDiagram
+    product {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        VARCHAR_200 name "NOT NULL"
+        VARCHAR_1000 description
+        VARCHAR_14 ean UK "NOT NULL"
+        BOOLEAN active "NOT NULL DEFAULT true"
+        BIGINT buyinpriceminor "NOT NULL CHECK >= 0"
+        BIGINT salepriceminor "NOT NULL CHECK >= 0"
+        CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
+        BIGINT version "NOT NULL DEFAULT 1 CHECK > 0"
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
+    }
+
+    location {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        VARCHAR_200 name "NOT NULL"
+        BIGINT productid FK "NOT NULL"
+        BIGINT quantity "NOT NULL DEFAULT 0 CHECK >= 0"
+        VARCHAR_80 code "NULLABLE; UNIQUE with productid"
+        BOOLEAN active "NOT NULL DEFAULT true"
+    }
+
+    supplier {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        VARCHAR_200 name "NOT NULL"
+        VARCHAR_120 externalreference UK
+        VARCHAR_200 contact
+        VARCHAR_254 email
+        VARCHAR_80 phone
+        VARCHAR_1000 address
+        BOOLEAN active "NOT NULL DEFAULT true"
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
+    }
+
+    supplyorder {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT supplierid FK "NOT NULL"
+        VARCHAR_24 status "NOT NULL DEFAULT draft; CHECK draft, submitted, partially_received, received, cancelled"
+        BIGINT createdbyemployeeid "NO FK"
+        TIMESTAMPTZ expectedat
+        TIMESTAMPTZ submittedat
+        TIMESTAMPTZ receivedat
+        TIMESTAMPTZ cancelledat
+        VARCHAR_1000 note
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
+        BIGINT version "NOT NULL DEFAULT 1 CHECK > 0"
+    }
+
+    supplyorderproduct {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT productid FK "NOT NULL"
+        BIGINT supplyorderid FK "NOT NULL; UNIQUE with productid"
+        BIGINT orderedquantity "NOT NULL CHECK > 0"
+        BIGINT receivedquantity "NOT NULL DEFAULT 0 CHECK 0 through orderedquantity"
+        BIGINT unitbuyinpriceminorsnapshot "NOT NULL CHECK >= 0"
+        CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
+        VARCHAR_200 productnamesnapshot "NOT NULL; UNIQUE supplyorderid + productid"
+    }
+
+    deliveryreceipt {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT supplierid FK "NULLABLE; at least supplierid or supplyorderid is required"
+        BIGINT supplyorderid FK "NULLABLE; at least supplierid or supplyorderid is required"
+        VARCHAR_200 supplierdeliveryreference
+        VARCHAR_200 idempotencykey UK "NOT NULL"
+        CHAR_64 payloadfingerprint "NOT NULL"
+        BIGINT receivedbyemployeeid "NOT NULL NO FK"
+        TIMESTAMPTZ receivedat "NOT NULL"
+        VARCHAR_1000 note
+    }
+
+    deliveryreceiptitem {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT receiptid FK "NOT NULL"
+        BIGINT productid FK "NOT NULL"
+        BIGINT supplyorderproductid FK "NULLABLE"
+        VARCHAR_14 eansnapshot "NOT NULL"
+        VARCHAR_200 productnamesnapshot "NOT NULL"
+        BIGINT quantity "NOT NULL CHECK > 0"
+        BIGINT buyinpriceminorsnapshot "NOT NULL CHECK >= 0"
+        CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
+    }
+
+    stockmovement {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT productid FK "NOT NULL"
+        BIGINT locationid FK "NULLABLE"
+        BIGINT delta "NOT NULL CHECK nonzero"
+        BIGINT quantityafter "NOT NULL CHECK >= 0"
+        VARCHAR_24 reason "NOT NULL CHECK delivery_receipt, sale, manual_adjustment, correction"
+        VARCHAR_200 referenceid "NOT NULL"
+        UUID eventid "PARTIAL UNIQUE with productid when not null"
+        BIGINT actoremployeeid "NULLABLE NO FK"
+        TIMESTAMPTZ occurredat "NOT NULL"
+    }
+
+    processedsaleevent {
+        UUID eventid PK
+        BIGINT saleid "NOT NULL NO FK"
+        CHAR_64 payloadfingerprint "NOT NULL"
+        TIMESTAMPTZ appliedat "NOT NULL DEFAULT now()"
+        JSONB result "NOT NULL DEFAULT empty object"
+    }
+
+    catalogoutbox {
+        UUID eventid PK
+        BIGINT productid FK "NOT NULL"
+        BIGINT productversion "NOT NULL"
+        JSONB payload "NOT NULL"
+        VARCHAR_20 status "NOT NULL DEFAULT pending; CHECK pending, in_flight, published, dead_letter; partial index with availableat and createdat when pending/in_flight"
+        INT attempts "NOT NULL DEFAULT 0 CHECK >= 0"
+        TIMESTAMPTZ availableat "NOT NULL DEFAULT now(); indexed before createdat"
+        TIMESTAMPTZ leaseuntil
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ deliveredat
+        VARCHAR_100 lasterrorcode
+    }
+
+    product ||--o{ location : "stored at"
+    product ||--o{ supplyorderproduct : "ordered as"
+    supplier ||--o{ supplyorder : "receives"
+    supplyorder ||--o{ supplyorderproduct : "contains"
+
+    supplier o|--o{ deliveryreceipt : "associated with"
+    supplyorder o|--o{ deliveryreceipt : "received through"
+    deliveryreceipt ||--o{ deliveryreceiptitem : "contains"
+    product ||--o{ deliveryreceiptitem : "received as"
+    supplyorderproduct o|--o{ deliveryreceiptitem : "fulfills"
+
+    product ||--o{ stockmovement : "has movements"
+    location o|--o{ stockmovement : "records"
+    product ||--o{ catalogoutbox : "publishes changes"
+

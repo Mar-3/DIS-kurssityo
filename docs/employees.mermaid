@@ -1,0 +1,53 @@
+
+erDiagram
+    role {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        VARCHAR_100 name UK "NOT NULL"
+    }
+
+    employee {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        VARCHAR_100 firstname "NOT NULL"
+        VARCHAR_100 lastname "NULLABLE"
+        BIGINT roleid FK "NOT NULL"
+        VARCHAR_20 status "NOT NULL DEFAULT active; CHECK active or inactive"
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
+    }
+
+    useraccount {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT employeeid FK,UK "NULLABLE"
+        VARCHAR_100 username UK "NOT NULL"
+        VARCHAR_100 email UK "NOT NULL"
+        VARCHAR_255 passwordhash "NOT NULL"
+        VARCHAR_20 status "NOT NULL DEFAULT active; CHECK active, disabled, locked"
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
+    }
+
+    rolepermissionlink {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        BIGINT roleid FK "NOT NULL"
+        BIGINT permissionid "NOT NULL NO FK; UNIQUE with roleid"
+        INT level "NOT NULL CHECK 0 TO 3"
+    }
+
+    auditrecord {
+        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        UUID eventid UK "NOT NULL"
+        BIGINT actoremployeeid FK "NULLABLE; indexed with occurredat DESC"
+        VARCHAR_120 action "NOT NULL"
+        VARCHAR_80 resourcetype "NOT NULL"
+        VARCHAR_200 resourceid "NOT NULL"
+        TIMESTAMPTZ occurredat "NOT NULL; also indexed DESC after actoremployeeid"
+        VARCHAR_200 requestid
+        VARCHAR_30 outcome "NOT NULL"
+        JSONB summary "NOT NULL DEFAULT empty object"
+    }
+
+    role ||--o{ employee : "assigned to"
+    role ||--o{ rolepermissionlink : "has"
+    employee o|--o| useraccount : "has account"
+    employee o|--o{ auditrecord : "performs"
+
