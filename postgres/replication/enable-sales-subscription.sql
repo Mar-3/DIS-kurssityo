@@ -1,0 +1,23 @@
+-- Run once after Employees, Inventory and Sales have initialized.
+-- Uses the Docker Compose service DNS name, not a host-published port.
+\getenv catalog_user INVENTORY_CATALOG_REPLICATION_USER
+\getenv catalog_password INVENTORY_CATALOG_REPLICATION_PASSWORD
+\getenv inventory_db INVENTORY_DB_NAME
+\getenv copy_data INVENTORY_CATALOG_COPY_DATA
+\if :{?copy_data}
+\else
+\set copy_data true
+\endif
+\if :{?inventory_db}
+\else
+\set inventory_db db2
+\endif
+
+SELECT format(
+    'CREATE SUBSCRIPTION sales_product_catalog_sub CONNECTION %L PUBLICATION inventory_sales_catalog_pub WITH (copy_data = %s, create_slot = true, enabled = true)',
+    format('host=inventory port=5432 dbname=%L user=%L password=%L sslmode=disable', :'inventory_db', :'catalog_user', :'catalog_password'),
+    CASE WHEN lower(:'copy_data') = 'true' THEN 'true' ELSE 'false' END
+)
+WHERE NOT EXISTS (
+    SELECT 1 FROM pg_subscription WHERE subname = 'sales_product_catalog_sub'
+)\gexec

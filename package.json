@@ -5,10 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:inventory": "concurrently -k \"npm:dev:server:inventory\" \"npm:dev:client\"",
+    "dev:server:inventory": "node --env-file-if-exists=.env --import ./scripts/enable-inventory-demo.js --import tsx --watch server/src/main.ts",
+    "dev:integration": "concurrently -k \"npm:dev:server:integration\" \"npm:dev:client\"",
+    "dev:server:integration": "node --env-file-if-exists=.env --import ./scripts/enable-all-demos.js --import tsx --watch server/src/main.ts",
+    "dev:sales": "concurrently -k \"npm:dev:server:sales\" \"npm:dev:client\"",
     "dev:client": "vite --host 127.0.0.1",
+    "dev:server:sales": "node --env-file-if-exists=.env --import ./scripts/enable-sales-demo.js --import tsx --watch server/src/main.ts",
     "dev:server": "tsx watch server/src/main.ts",
     "build:server": "tsc -p server/tsconfig.json",
-    "test:server": "tsx --test server/tests",
+    "test:server": "tsx --test server/tests/*.test.ts",
+    "generate:eans": "node ./scripts/generate-eans.js",
     "build": "npm run build:server && vite build",
     "start": "node server/dist/main.js"
   },

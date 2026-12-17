@@ -1,7 +1,195 @@
 import { Router } from "express";
 import type { ModuleContext } from "../module-context.js";
+import { establishVerifiedSession, destroyCurrentSession } from "../../shared/auth/session-controller.js";
+import type { UserAuthorization, EmployeeRole } from "../../shared/types/identifiers.js";
+import { employeePermissions } from "./permissions.js";
+import { getCookieToken } from "../../http/sessions/cookies.js";
+import { inventoryPermissions } from "../inventory/inventory-permissions.js";
+import { salesPermissions } from "../sales/permissions.js";
+import { EmployeeConflictError } from "./application/ports.js";
+import type { EmployeeRepository, EmployeesModuleDependencies } from "./application/ports.js";
+
+const roleLabels: Record<EmployeeRole, string> = {
+  database_administrator: "Database Administrator",
+  customer_support: "Customer Support",
+  sales_manager: "Sales Manager",
+  warehouse_employee: "Warehouse employee",
+  cashier: "Cashier",
+};
+// TODO(E-04/E-11/E-13): Move role grants to an Employees-owned permission catalog and decide Customer Support access (currently none).
+const roleByLabel = Object.fromEntries(Object.entries(roleLabels).map(([role, label]) => [label, role])) as Record<string, EmployeeRole>;
+
+export async function resolveEmployeeAuthorization(userId: string, repository: EmployeeRepository): Promise<UserAuthorization | null> {
+  const employee = await repository.findAuthorizationByUserId(userId);
+  if (!employee || !employee.accountActive || !employee.employeeActive) return null;
+  const permissions = employee.role === "database_administrator"
+    ? [...Object.values(employeePermissions), ...Object.values(inventoryPermissions), ...Object.values(salesPermissions)]
+    : employee.role === "sales_manager"
+      ? [...Object.values(salesPermissions), employeePermissions.employeeRead, employeePermissions.employeeManage]
+      : employee.role === "warehouse_employee"
+        ? Object.values(inventoryPermissions)
+        : employee.role === "cashier"
+          ? Object.values(salesPermissions)
+          : [];
+  return { userId: employee.userId, employeeId: String(employee.employeeId), roles: [employee.role], permissions };
+}
+
+function employeeRow(employee: Awaited<ReturnType<EmployeeRepository["listEmployees"]>>[number]) {
+  return {
+    employee_id: employee.employeeId,
+    first_name: employee.firstName,
+    last_name: employee.lastName,
+    email: employee.email,
+    username: employee.username,
+    role: roleLabels[employee.role],
+    is_active: employee.isActive,
+  };
+}
 
 /** Employee-owned routes are composed here as the module is implemented. */
-export function createEmployeesRouter(_context: ModuleContext): Router {
-  return Router();
+export function createEmployeesRouter(context: ModuleContext, dependencies: EmployeesModuleDependencies): Router {
+  const router = Router();
+  const demoEnabled = context.config.environment === "development" && process.env.EMPLOYEES_DEMO_MODE === "true";
+  const manageEmployees = [context.authenticate, context.requirePermissions([employeePermissions.employeeManage])];
+
+  router.post("/login", async (request, response, next) => {
+    if (!demoEnabled) {
+      response.status(404).json({ error: { code: "NOT_FOUND", message: "Employee demo login is disabled." } });
+      return;
+    }
+    const body = request.body as { username?: unknown; password?: unknown };
+    if (typeof body.username !== "string" || typeof body.password !== "string") {
+      response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Username and password are required." } });
+      return;
+    }
+    try {
+      const employee = await dependencies.employees.findLoginByUsername(body.username);
+      const valid = employee !== null
+        && employee.accountActive
+        && employee.employeeActive
+        && await dependencies.passwords.verify(body.password, employee.passwordHash);
+      if (!valid || !employee) {
+        await dependencies.audit.append({ action: "LOGIN_FAILED", username: body.username, success: false, occurredAt: new Date().toISOString() });
+        response.status(401).json({ error: { code: "INVALID_CREDENTIALS", message: "Invalid username or password." } });
+        return;
+      }
+      await establishVerifiedSession(employee.userId, getCookieToken(request, context.config.session.cookieName) ?? undefined, response, context.config, context.sessions);
+      await dependencies.audit.append({ action: "LOGIN_SUCCESS", username: employee.username, actorUserId: employee.userId, success: true, occurredAt: new Date().toISOString() });
+      response.json({ data: { user: { userId: employee.userId, employeeId: employee.employeeId, username: employee.username, role: roleLabels[employee.role] } } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/session", context.authenticate, async (request, response, next) => {
+    try {
+      const userId = request.auth?.userId;
+      if (!userId || !request.auth) {
+        response.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Sign in to continue." } });
+        return;
+      }
+      const employee = await dependencies.employees.findAuthorizationByUserId(userId);
+      if (!employee || !employee.accountActive || !employee.employeeActive) {
+        response.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Sign in to continue." } });
+        return;
+      }
+      response.json({ data: { user: {
+        userId: employee.userId,
+        employeeId: String(employee.employeeId),
+        username: employee.username,
+        role: roleLabels[employee.role],
+        roles: request.auth.roles,
+        permissions: request.auth.permissions,
+      } } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post("/logout", context.authenticate, async (request, response, next) => {
+    try {
+      await destroyCurrentSession(request, response, context.config, context.sessions, context.logger);
+      response.json({ data: { message: "Logged out." } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/employees", ...manageEmployees, async (_request, response, next) => {
+    try {
+      response.json({ data: (await dependencies.employees.listEmployees()).map(employeeRow) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // TODO(E-07/E-09/E-11/E-15): Add authorized employee/account status changes and role assignment routes.
+  router.post("/employees", ...manageEmployees, async (request, response, next) => {
+    const body = request.body as Record<string, unknown>;
+    const { firstName, lastName, email, username, password } = body;
+    const role = typeof body.role === "string" ? roleByLabel[body.role] ?? body.role : body.role;
+    const allowedRoles = Object.keys(roleLabels) as EmployeeRole[];
+    if ([firstName, lastName, email, username].some((value) => typeof value !== "string" || !value.trim())
+      || typeof password !== "string" || password.length < 8
+      || typeof role !== "string" || !allowedRoles.includes(role as EmployeeRole)) {
+      response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Valid employee details are required." } });
+      return;
+    }
+    try {
+      const employee = await dependencies.employees.createEmployee({
+        username: (username as string).trim(),
+        email: (email as string).trim(),
+        passwordHash: await dependencies.passwords.hash(password),
+        role: role as EmployeeRole,
+        firstName: (firstName as string).trim(),
+        lastName: (lastName as string).trim(),
+      });
+      await dependencies.audit.append({
+        action: "CREATE_EMPLOYEE",
+        ...(request.auth?.userId ? { actorUserId: request.auth.userId } : {}),
+        success: true,
+        occurredAt: new Date().toISOString(),
+      });
+      response.status(201).json({ data: employee });
+    } catch (error) {
+      if (error instanceof EmployeeConflictError) {
+        response.status(409).json({ error: { code: "EMPLOYEE_CONFLICT", message: error.message } });
+        return;
+      }
+      next(error);
+    }
+  });
+
+  // TODO(E-18/E-22): Add bounded audit filters/pagination and enforce durable append-only audit storage.
+  router.get("/audit-logs", context.authenticate, context.requirePermissions([employeePermissions.auditRead]), async (_request, response, next) => {
+    try {
+      const events = await dependencies.audit.listRecent(100);
+      response.json({ data: events.map((event) => ({
+        action: event.action,
+        username: event.username,
+        actor_user_id: event.actorUserId,
+        success: event.success,
+        created_at: event.occurredAt,
+      })) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  return router;
 }
+
+export { EmployeeConflictError };
+export type {
+  CreatedEmployee,
+  EmployeeAuditEvent,
+  EmployeeAuditRepository,
+  EmployeeAuthorizationRecord,
+  EmployeeLoginRecord,
+  EmployeeRepository,
+  EmployeeSummary,
+  EmployeesModuleDependencies,
+  NewEmployeeRecord,
+  PasswordHasher,
+} from "./application/ports.js";
+export { ScryptPasswordHasher } from "./application/password-hasher.js";
+export { InMemoryEmployeeRepository } from "./infrastructure/memory/employee.repository.js";

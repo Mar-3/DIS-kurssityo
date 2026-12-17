@@ -1,0 +1,76 @@
+import type {
+  CardPaymentProvider,
+  CartRepository,
+  Clock,
+  IdGenerator,
+  InventorySalesPort,
+  OrderRepository,
+  OutboxRepository,
+  PaymentRepository,
+  ProductCatalogRepository,
+  ReceiptRepository,
+} from "./application/ports.js";
+import { CartService } from "./application/cart.service.js";
+import { CheckoutService } from "./application/checkout.service.js";
+import { PaymentService } from "./application/payment.service.js";
+import { ProductLookupService } from "./application/product-lookup.service.js";
+import { ReceiptService } from "./application/receipt.service.js";
+import { SaleCompletionService } from "./application/sale-completion.service.js";
+import {
+  MemoryCardPaymentProvider,
+  MemoryCartRepository,
+  MemoryOrderRepository,
+  MemoryOutboxRepository,
+  MemoryPaymentRepository,
+  MemoryProductCatalogRepository,
+  MemoryReceiptRepository,
+} from "./infrastructure/memory/memory-repositories.js";
+import { sampleProducts } from "./infrastructure/memory/fixtures.js";
+
+export interface SalesModuleOptions {
+  ids?: IdGenerator;
+  clock?: Clock;
+  productCatalog?: ProductCatalogRepository;
+  cartRepository?: CartRepository;
+  orderRepository?: OrderRepository;
+  paymentRepository?: PaymentRepository;
+  receiptRepository?: ReceiptRepository;
+  outboxRepository?: OutboxRepository;
+  cardPaymentProvider?: CardPaymentProvider;
+  inventorySalesPort?: InventorySalesPort;
+}
+
+export function createSalesModule(options: SalesModuleOptions = {}) {
+  const ids = options.ids ?? systemIds;
+  const clock = options.clock ?? systemClock;
+  const productCatalog = options.productCatalog ?? new MemoryProductCatalogRepository(sampleProducts);
+  const cartRepository = options.cartRepository ?? new MemoryCartRepository();
+  const orderRepository = options.orderRepository ?? new MemoryOrderRepository();
+  const paymentRepository = options.paymentRepository ?? new MemoryPaymentRepository();
+  const receiptRepository = options.receiptRepository ?? new MemoryReceiptRepository();
+  const outboxRepository = options.outboxRepository ?? new MemoryOutboxRepository();
+  const cardPaymentProvider = options.cardPaymentProvider ?? new MemoryCardPaymentProvider();
+  const productLookup = new ProductLookupService(productCatalog);
+  const carts = new CartService(cartRepository, productLookup, ids, clock);
+  const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock);
+  const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock, options.inventorySalesPort);
+  const payments = new PaymentService(orderRepository, paymentRepository, ids, clock, completion, cardPaymentProvider);
+  const receipts = new ReceiptService(orderRepository, receiptRepository);
+
+  return {
+    productCatalog,
+    cartRepository,
+    orderRepository,
+    paymentRepository,
+    receiptRepository,
+    outboxRepository,
+    productLookup,
+    carts,
+    checkout,
+    payments,
+    receipts,
+  };
+}
+
+const systemClock: Clock = { now: () => new Date() };
+const systemIds: IdGenerator = { nextId: () => globalThis.crypto.randomUUID() };

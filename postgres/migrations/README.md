@@ -1,0 +1,44 @@
+# Existing database migration plan
+
+## Safety status
+
+These scripts are staged for review and have **not** been run. The project Compose containers and their `db1_data`/`db2_data`/`db3_data` volumes were not present in the Docker engine during inspection. Windows PostgreSQL services accepted TCP on 5432 and 5433, but rejected the credentials in the repository Compose file; 5434 was closed. Their contents therefore remain unknown, and no authoritative source has been selected for any table.
+
+Run the read-only inspection after obtaining the correct connection URLs:
+
+```powershell
+$env:EMPLOYEES_DATABASE_URL = 'postgresql://...'
+$env:INVENTORY_DATABASE_URL = 'postgresql://...'
+$env:SALES_DATABASE_URL = 'postgresql://...'
+./postgres/inspect-existing.ps1
+```
+
+The report prints PostgreSQL version, columns, constraints, row counts, and deterministic row fingerprints. It does not print row contents or password hashes. Review table counts and fingerprints across all databases, inspect application-specific relationships, and establish an authoritative source per table before preparing a data transfer. A fingerprint mismatch is a conflict; do not resolve it by picking the database with the most rows.
+
+## Stages
+
+1. Take and verify backups of all source databases. Record backup IDs and PostgreSQL versions.
+2. Compare the read-only inspection output and decide the source of truth for each table. If rows conflict and the owner cannot establish authority, stop here.
+3. Apply the matching `V20261217_01` additive migration only after a reviewed migration plan. It retains all legacy tables and rows while adding the target module fields and supporting tables.
+4. Transfer only owner-approved rows into their target database. Preserve IDs. Before applying the retirement migration, verify imported row counts/fingerprints and ensure every non-owned legacy table in the source database is empty. This repository does not automate or delete source rows.
+5. Review the `V20261217_02` retirement script with the verified backup IDs. It refuses to run without explicit session settings and refuses to drop a non-owned table that still contains rows. Do not set those flags until the transfer is verified and the responsible owner approves the destructive schema cleanup.
+6. Correct identity sequences from preserved IDs, then run the allocation verification queries.
+
+Example for a reviewed, approved retirement migration (do not run until stages 1–5 are complete):
+
+```powershell
+psql $env:EMPLOYEES_DATABASE_URL -X -v ON_ERROR_STOP=1 `
+  -c "SET app.ownership_migration_approved = 'yes'" `
+  -c "SET app.ownership_backup_reference = 'verified-backup-id'" `
+  -f ./postgres/migrations/employees/V20261217_02__retire_empty_nonowned_tables.sql
+```
+
+Each database has a separate migration directory. `V20261217_01` is additive. `V20261217_02` removes cross-module FK constraints in Sales while retaining their ID columns, then drops only empty non-owned legacy tables. It contains no `DELETE`, `TRUNCATE`, or `CASCADE`. Legacy data conflicts or non-empty copies block it.
+
+## Fresh installs
+
+Fresh installs use `postgres/init/{employees,inventory,sales}` only. Existing volumes do not rerun entrypoint initialization. Compose keeps the old named-volume keys and container names, pins PostgreSQL 16, maps the databases to module service names, and uses the original host ports 5432–5434 by default. Override the `*_HOST_PORT` settings if these ports are occupied. Inspect the major version and backup before attaching any older volume; PostgreSQL data directories cannot be safely downgraded by changing the image tag.
+
+## Logical catalog replication
+
+Inventory publishes `app.product` columns for ID, name, EAN, active state, sale price, currency, product version and update time. The publication omits buy-in price, locations, and stock. Sales has a shape-compatible `app.product` replica and its application role has `SELECT` only. The table name matches on publisher and subscriber as required by PostgreSQL logical replication. After both databases are initialized and replication credentials are provisioned, run `postgres/replication/enable-sales-subscription.sql` once in Sales. For a fresh, empty Sales catalog keep `INVENTORY_CATALOG_COPY_DATA=true` to take the initial snapshot. For an existing catalog, compare and reconcile every product first; use `false` only after confirming the Sales rows already match Inventory. The script creates the Inventory-owned replication slot. No subscription is attempted by initialization, so startup order or an unavailable publisher cannot partially initialize Sales.
