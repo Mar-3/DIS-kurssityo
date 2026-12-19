@@ -21,7 +21,6 @@
     "test:server:postgres": "tsx --test --test-concurrency=1 server/tests/postgres/*.test.ts"
   },
   "dependencies": {
-    "dev": "^0.1.5",
     "express": "^5.1.0",
     "pg": "^8.23.1",
     "react": "^19.1.0",
