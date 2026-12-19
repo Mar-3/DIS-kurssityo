@@ -1,27 +1,57 @@
-# DIS Course Project
+# DIS Course Project — Bean Counter
 
-A React frontend, Vite development server, and TypeScript/Express backend in one repository. The backend is a modular monolith; the frontend calls REST APIs and does not connect to databases.
+A grocery store management system made of two independent applications and their databases:
 
-## Getting started
+```
+DIS-kurssityo/
+├── frontend/   React + Vite single-page app. Talks to the backend only through /api.
+├── backend/    TypeScript/Express REST API (modular monolith: Employees, Inventory, Sales).
+├── postgres/   One PostgreSQL primary + hot standby per module, with replication.
+└── docs/       Data models and roadmaps.
+```
 
-Install the dependencies and start both development servers:
+`frontend/` and `backend/` each have their own `package.json`, lockfile, `.env`, Dockerfile and tests. Neither imports, builds or serves the other. You can run, build and deploy them separately. They share only the HTTP API.
+
+## Running locally
+
+Start the databases (optional; without them Inventory uses in-memory storage):
 
 ```bash
+docker compose -f postgres/docker-compose.yml up -d
+```
+
+**Backend.** API on <http://127.0.0.1:3001>, health check at `/api/health`:
+
+```bash
+cd backend
+cp .env.example .env        # first time only
+npm install
+npm run dev:demo            # npm run dev = the same without the demo accounts
+```
+
+**Frontend.** Open <http://127.0.0.1:5173>:
+
+```bash
+cd frontend
 npm install
 npm run dev
 ```
 
-The frontend is available at [http://localhost:5173](http://localhost:5173). The Express server runs at [http://localhost:3001](http://localhost:3001), with a health-check endpoint at `/api/health`. Vite proxies frontend requests to `/api` through to Express. Employees, Inventory, and Sales use the shared Express app, session service, middleware, and route registration at `/api/employees`, `/api/inventory`, and `/api/sales`.
+The frontend always calls the relative path `/api`. In development, Vite forwards those requests to the backend at `API_PROXY_TARGET` (default `http://127.0.0.1:3001`, see `frontend/.env.example`). The browser therefore sees a single origin, and the session cookie needs no CORS setup.
 
-## Frontend
+| Folder | Command | What it does |
+|---|---|---|
+| `backend` | `npm run dev` / `npm run dev:demo` | API with reload on change; `dev:demo` also enables the demo accounts |
+| `backend` | `npm test` | Unit and HTTP tests (no database needed) |
+| `backend` | `npm run test:postgres` | Opt-in PostgreSQL adapter tests, see `backend/tests/README.md` |
+| `backend` | `npm run typecheck` / `npm run build` / `npm start` | Type check / compile to `backend/dist` / run the compiled API |
+| `backend` | `npm run generate:eans` | Generate valid EAN codes for test products |
+| `frontend` | `npm run dev` | Dev server with hot reload |
+| `frontend` | `npm run build` / `npm run preview` | Build static files to `frontend/dist` / serve that build locally |
 
-Start the backend and frontend with demo sign-in enabled:
+## Using the app
 
-```bash
-npm run dev:integration
-```
-
-Open [http://localhost:5173](http://localhost:5173) and sign in with a demo account (password `pass123`). The sidebar shows only the pages the role is allowed to use:
+Sign in with a demo account (password `pass123`). The backend must run with `npm run dev:demo`. The sidebar shows only the pages the role is allowed to use:
 
 | Account | Role | Pages |
 |---|---|---|
@@ -39,63 +69,55 @@ A walkthrough that exercises the main business logic:
 4. **cashier1, Checkout:** scan or tap products, pay in cash, or pay by card. The development card terminal lets you approve or decline the payment.
 5. **warehouse1, Receipts & billing:** supplier purchases and customer purchases are listed separately. The product's stock movements show the sale.
 
-Inventory data persists when `INVENTORY_DATABASE_URL` is set (see `.env.example`). Employees and Sales data are still in memory and reset when the server restarts. The card terminal buttons call `POST /api/sales/dev/card-payments/:paymentId/outcome`, which exists only when `NODE_ENV=development`.
+## Backend
 
-## Sales module
+The API is mounted at `/api/employees`, `/api/inventory` and `/api/sales`. Every module route except login requires a session and the matching permission. Responses use the `{ "data": ... }` / `{ "error": ... }` envelope.
 
-Sales is mounted in the shared backend at `/api/sales` and uses in-memory repositories for local development. The shared development container runs at port 3002. The catalog and cart APIs require a valid session and their Sales permissions; checkout, order reads, payments, and receipts also require the corresponding permission. Employee login/role resolution is not connected yet, so protected Sales routes return `401` until that module is integrated.
+Storage per module:
 
-Use the **Checkout** and **Sales receipts** pages in the frontend (see [Frontend](#frontend)).
+- **Inventory** uses PostgreSQL when `INVENTORY_DATABASE_URL` is set in `backend/.env` (see `backend/.env.example`), and in-memory storage otherwise.
+- **Employees and Sales** are still in memory and reset when the backend restarts.
 
-Once authenticated, the catalog response has the shared `{ "data": ... }` envelope:
+Development-only behaviour (`NODE_ENV=development`):
 
-```powershell
-Invoke-RestMethod http://localhost:3002/api/health
-Invoke-RestMethod http://localhost:3002/api/sales/products/4006381333931
-```
+- the demo accounts (`EMPLOYEES_DEMO_MODE=true`, set by `npm run dev:demo`);
+- the card-terminal simulator, `POST /api/sales/dev/card-payments/:paymentId/outcome`.
 
-Cart, order, payment, and receipt data is temporary and resets when the server stops. The Sales module remains independent of PostgreSQL and real card processing at this stage.
+Production startup fails closed until sessions are stored in PostgreSQL. The in-memory session store is for development only.
 
-## Production
+## Containers
 
-Build the TypeScript backend and frontend, then start the Express server:
-
-```bash
-npm run build
-npm start
-```
-
-The frontend build is written to `dist` and served by Express. The backend is compiled to `server/dist`. Production startup currently fails closed until a persistent PostgreSQL-backed session store is integrated; the in-memory session store is for development only.
-
-## Backend conventions
-
-See [the shared backend infrastructure roadmap](docs/shared-backend-infrastructure-roadmap.md) and [API conventions](docs/backend-api-conventions.md) for middleware, authentication, RBAC, errors, route registration, configuration, and endpoint documentation conventions.
-
-## Local backend container
-
-Build and run the development container from this worktree:
+Each app has its own image. Build them from their own folders:
 
 ```bash
-docker build -t bean-counter-shared-backend:dev .
-docker run -d --name bean-counter-shared-backend-dev -p 3002:3001 bean-counter-shared-backend:dev
+docker build -t bean-counter-backend backend
+docker build -t bean-counter-frontend frontend
 ```
 
-The container serves the API and built frontend at [http://localhost:3002](http://localhost:3002). Check `/api/health` for status and use `docker logs -f bean-counter-shared-backend-dev` to follow logs. Stop it with `docker stop bean-counter-shared-backend-dev`. This is a local development container using in-memory sessions; production startup remains disabled until persistent session storage is integrated.
+- The **backend image** serves only the API, on port 3001.
+- The **frontend image** is nginx serving the built files on port 80. It forwards `/api/` to `API_UPSTREAM`, the backend's base URL without a trailing slash.
 
-## Local PostgreSQL databases
-
-The Compose file at `postgres/docker-compose.yml` starts three local PostgreSQL databases on host ports 5432, 5433, and 5434. Local development credentials are defined in that Compose file (`un1`/`pw1`, `un2`/`pw2`, and `un3`/`pw3`); do not reuse them outside local development.
-
-Start them from the repository root:
+Running them together on one Docker network:
 
 ```bash
-docker compose -f postgres/docker-compose.yml up -d
+docker network create bean-counter
+docker run -d --name bean-counter-api --network bean-counter -e EMPLOYEES_DEMO_MODE=true bean-counter-backend
+docker run -d --name bean-counter-web --network bean-counter -p 8080:80 -e API_UPSTREAM=http://bean-counter-api:3001 bean-counter-frontend
 ```
 
-Stop containers while preserving their data:
+Then open <http://localhost:8080>. To give the backend container a database, pass `-e INVENTORY_DATABASE_URL=...` with an address the container can reach.
 
-```bash
-docker compose -f postgres/docker-compose.yml down
-```
+## PostgreSQL databases
 
-To remove the local database volumes and reinitialize from the SQL files, use `docker compose -f postgres/docker-compose.yml down -v`. This permanently deletes the local database data. The backend's PostgreSQL repositories and persistent session store are not integrated yet.
+`postgres/docker-compose.yml` starts one primary and one read-only hot standby per module:
+
+| Module | Primary | Standby | Credentials |
+|---|---|---|---|
+| Employees | 5432 | 5435 | `un1` / `pw1` / `db1` |
+| Inventory | 5433 | 5436 | `un2` / `pw2` / `db2` |
+| Sales | 5434 | 5437 | `un3` / `pw3` / `db3` |
+
+These credentials are for local development only. See `postgres/replication/README.md` for the replication setup and checks.
+
+- Stop the databases and keep their data: `docker compose -f postgres/docker-compose.yml down`.
+- Delete the data and reinitialize from the SQL files: `docker compose -f postgres/docker-compose.yml down -v`. This permanently deletes the local data.

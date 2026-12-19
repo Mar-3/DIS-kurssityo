@@ -1,6 +1,4 @@
 import { createServer } from "node:http";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config/env.js";
 import { createConsoleLogger } from "./shared/logging/logger.js";
@@ -145,11 +143,9 @@ if (!inventoryDatabase) {
     process.exit(1);
   }
 }
-const clientDist = resolve(fileURLToPath(new URL("../../dist", import.meta.url)));
 const app = createApp({
   config,
   logger,
-  clientDist,
   modules: {
     employees: createEmployeesRouter(moduleContext, employeeDependencies),
     inventory: inventoryModule.router,

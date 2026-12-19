@@ -1,9 +1,9 @@
 /**
  * Inventory PostgreSQL adapter tests. Opt-in: they need a disposable database
  * initialized with postgres/init/inventory/01-schema.sql, and they EMPTY every
- * Inventory table before each test. See server/tests/README.md.
+ * Inventory table before each test. See backend/tests/README.md.
  *
- *   INVENTORY_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/db2 npm run test:server:postgres
+ *   INVENTORY_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/db2 npm run test:postgres  (in backend/)
  */
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";

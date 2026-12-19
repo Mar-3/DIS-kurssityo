@@ -58,7 +58,7 @@ function Login({ onSignedIn, initialMessage }) {
       const session = await api('/employees/session');
       onSignedIn(session.user);
     } catch (error) {
-      setMessage(error.status === 404 ? 'Sign-in is disabled. Start the server with EMPLOYEES_DEMO_MODE=true (npm run dev:integration).' : error.message);
+      setMessage(error.status === 404 ? 'Sign-in is disabled. Start the backend with demo accounts: npm run dev:demo (in backend/).' : error.message);
     } finally {
       setBusy(false);
     }

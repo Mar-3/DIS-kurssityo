@@ -78,7 +78,7 @@ S-18, S-19, and S-20 are separate adapter workstreams once their prerequisites e
 ## C. Suggested backend architecture
 
 ```text
-server/src/modules/sales/
+backend/src/modules/sales/
   domain/
     models.ts                 # Product, Cart, Order, Payment, Receipt types
     errors.ts                 # NotFound, Validation, Conflict, InvalidTransition
@@ -105,7 +105,7 @@ server/src/modules/sales/
     error-handler.ts          # domain errors to HTTP JSON
   composition.ts              # wires interfaces to selected adapters
   index.ts                    # module router export
-server/test/modules/sales/
+backend/tests/
   domain/
   application/
   http/
