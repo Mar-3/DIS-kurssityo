@@ -14,6 +14,7 @@ This roadmap tracks the separation of Employees, Inventory, and Sales data acros
 | Keep only local foreign keys | Complete for fresh installs | Cross-module employee, role, and product IDs remain scalar references and are validated through backend module interfaces. Existing database FK removal is gated in versioned migrations. |
 | Prepare existing-database migrations | Drafted, not executed | `V20261217_01` adds target fields/tables; `V20261217_02` requires explicit migration and backup settings and refuses to drop non-empty non-owned tables. Data movement and sequence repair require a source-authority decision first. |
 | Prepare Inventory → Sales catalog replication | Prepared, not activated | Inventory publishes selected catalog columns. Sales has a shape-compatible `app.product` target with application `SELECT` only. Subscription creation is a separate manual step after existing catalog reconciliation. Stock and buy-in values are excluded. |
+| Primary/standby streaming replication | Complete for fresh installs | Each database has a hot standby (`database{1,2,3}_standby`, ports 5435–5437). Inventory and Sales are synchronous, Employees asynchronous. Verified on 2026-12-19 against a fresh PostgreSQL 19 stack: streaming, sync blocking and async fallback, standby restart, and catalog replication through to the Sales standby. See [`postgres/replication/README.md`](../postgres/replication/README.md). The backend does not use PostgreSQL yet, so read routing to standbys is not implemented. |
 | Verify schemas and data against live PostgreSQL | Blocked | Static allocation and migration-safety tests pass. Live schema, FK, seed, sequence, and data-preservation checks require authenticated access to the intended databases. |
 
 ## Table ownership
@@ -21,7 +22,7 @@ This roadmap tracks the separation of Employees, Inventory, and Sales data acros
 | Database | Owned tables |
 |---|---|
 | Employees | `useraccount`, `employee`, `role`, `rolepermissionlink`, `auditrecord` |
-| Inventory | `product`, `location`, `supplier`, `supplyorder`, `supplyorderproduct`, `deliveryreceipt`, `deliveryreceiptitem`, `stockmovement`, `processedsaleevent`, `catalogoutbox` |
+| Inventory | `product`, `location`, `productlocation`, `supplier`, `productsupplier`, `supplyorder`, `supplyorderproduct`, `deliveryreceipt`, `deliveryreceiptitem`, `stockmovement`, `processedsaleevent`, `catalogoutbox` |
 | Sales | `customer`, `customerorder`, `orderitem`, `payment`, `receipt`, `salesoutbox`; read-only replicated `product` catalog |
 
 ## Next steps

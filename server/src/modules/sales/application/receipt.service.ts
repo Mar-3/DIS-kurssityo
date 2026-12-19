@@ -8,6 +8,10 @@ export class ReceiptService {
     private readonly receipts: ReceiptRepository,
   ) {}
 
+  async list(): Promise<Receipt[]> {
+    return (await this.receipts.list?.()) ?? [];
+  }
+
   async getByOrderId(orderId: Id): Promise<Receipt> {
     const order = await this.orders.findById(orderId);
     if (!order) throw new OrderNotFoundError(orderId);

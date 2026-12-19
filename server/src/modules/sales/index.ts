@@ -37,6 +37,24 @@ export function createSalesRouter(context: ModuleContext, options: SalesModuleOp
   };
 
   registerSalesRoutes(router, sales, (request) => request.auth?.employeeId ?? null, guards);
+  if (context.config.environment === "development") {
+    // Development only: stands in for the card provider's callback, so a pending card
+    // payment can be settled from the test UI. Never mounted in production.
+    router.post("/dev/card-payments/:paymentId/outcome", ...guards.cardPayment!, async (request, response, next) => {
+      try {
+        const status = (request.body as { status?: unknown } | undefined)?.status;
+        if (status !== "succeeded" && status !== "failed" && status !== "cancelled") {
+          response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "status must be succeeded, failed, or cancelled." } });
+          return;
+        }
+        const payment = await sales.payments.applyCardOutcome(String(request.params.paymentId), status);
+        const receipt = status === "succeeded" ? await sales.receipts.getByOrderId(payment.orderId) : null;
+        response.json({ data: { payment, receipt } });
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
   router.use(salesRequestErrorHandler);
   return router;
 }

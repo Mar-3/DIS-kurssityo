@@ -9,20 +9,33 @@ CREATE TABLE app.product (
     buyinpriceminor BIGINT NOT NULL CHECK (buyinpriceminor >= 0),
     salepriceminor BIGINT NOT NULL CHECK (salepriceminor >= 0),
     currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+    pricingupdatedat TIMESTAMPTZ NOT NULL DEFAULT now(),
+    stockquantity BIGINT NOT NULL DEFAULT 0 CHECK (stockquantity >= 0),
+    reorderlevel BIGINT CHECK (reorderlevel >= 0),
     version BIGINT NOT NULL DEFAULT 1 CHECK (version > 0),
     createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
     updatedat TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Shelf or storage location. A product can be stored in several locations.
 CREATE TABLE app.location (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code VARCHAR(80) NOT NULL,
     name VARCHAR(200) NOT NULL,
-    productid BIGINT NOT NULL REFERENCES app.product(id) ON DELETE RESTRICT,
-    quantity BIGINT NOT NULL DEFAULT 0 CHECK (quantity >= 0),
-    code VARCHAR(80),
+    description VARCHAR(1000),
     active BOOLEAN NOT NULL DEFAULT TRUE,
-    UNIQUE (productid, code)
+    createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updatedat TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX location_code_uq ON app.location (lower(code));
+
+CREATE TABLE app.productlocation (
+    productid BIGINT NOT NULL REFERENCES app.product(id) ON DELETE RESTRICT,
+    locationid BIGINT NOT NULL REFERENCES app.location(id) ON DELETE RESTRICT,
+    createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (productid, locationid)
+);
+CREATE INDEX productlocation_location_idx ON app.productlocation (locationid);
 
 CREATE TABLE app.supplier (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -36,6 +49,15 @@ CREATE TABLE app.supplier (
     createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
     updatedat TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE app.productsupplier (
+    productid BIGINT NOT NULL REFERENCES app.product(id) ON DELETE RESTRICT,
+    supplierid BIGINT NOT NULL REFERENCES app.supplier(id) ON DELETE RESTRICT,
+    supplierproductcode VARCHAR(120),
+    createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (productid, supplierid)
+);
+CREATE INDEX productsupplier_supplier_idx ON app.productsupplier (supplierid);
 
 CREATE TABLE app.supplyorder (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -97,15 +119,19 @@ CREATE TABLE app.stockmovement (
     quantityafter BIGINT NOT NULL CHECK (quantityafter >= 0),
     reason VARCHAR(24) NOT NULL CHECK (reason IN ('delivery_receipt', 'sale', 'manual_adjustment', 'correction')),
     referenceid VARCHAR(200) NOT NULL,
-    eventid UUID,
+    eventid VARCHAR(200),
+    -- Set for manual adjustments and corrections so a retried request is applied once.
+    idempotencykey VARCHAR(200) UNIQUE,
+    note VARCHAR(1000),
     actoremployeeid BIGINT,
     occurredat TIMESTAMPTZ NOT NULL
 );
+CREATE INDEX stockmovement_product_idx ON app.stockmovement (productid, id);
 CREATE UNIQUE INDEX stockmovement_event_product_uq ON app.stockmovement (eventid, productid) WHERE eventid IS NOT NULL;
 
 CREATE TABLE app.processedsaleevent (
-    eventid UUID PRIMARY KEY,
-    saleid BIGINT NOT NULL,
+    eventid VARCHAR(200) PRIMARY KEY,
+    saleid VARCHAR(200) NOT NULL,
     payloadfingerprint CHAR(64) NOT NULL,
     appliedat TIMESTAMPTZ NOT NULL DEFAULT now(),
     result JSONB NOT NULL DEFAULT '{}'::jsonb

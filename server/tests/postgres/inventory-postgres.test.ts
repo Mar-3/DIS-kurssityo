@@ -1,0 +1,178 @@
+/**
+ * Inventory PostgreSQL adapter tests. Opt-in: they need a disposable database
+ * initialized with postgres/init/inventory/01-schema.sql, and they EMPTY every
+ * Inventory table before each test. See server/tests/README.md.
+ *
+ *   INVENTORY_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/db2 npm run test:server:postgres
+ */
+import assert from "node:assert/strict";
+import { after, before, beforeEach, test } from "node:test";
+import { DefaultInventoryService } from "../../src/modules/inventory/application/inventory.service.js";
+import { CatalogOutboxDispatcher } from "../../src/modules/inventory/application/catalog-outbox.dispatcher.js";
+import { PostgresInventoryRepository } from "../../src/modules/inventory/infrastructure/postgres/inventory.repository.js";
+import { PostgresCatalogOutbox } from "../../src/modules/inventory/infrastructure/postgres/catalog-outbox.js";
+import type { CatalogProductChangedEvent } from "../../src/modules/inventory/contracts/events.js";
+import { PostgresDatabase } from "../../src/shared/database/postgres.js";
+import { ConflictError, NotFoundError, ValidationError } from "../../src/shared/errors/app-error.js";
+
+const url = process.env.INVENTORY_TEST_DATABASE_URL;
+const skip = url ? false : "set INVENTORY_TEST_DATABASE_URL to run PostgreSQL tests";
+const EMPLOYEE = "3";
+
+let db: PostgresDatabase;
+let repository: PostgresInventoryRepository;
+let service: DefaultInventoryService;
+
+before(() => {
+  if (!url) return;
+  db = new PostgresDatabase({ connectionString: url }, "inventory-postgres-test");
+  repository = new PostgresInventoryRepository(db);
+  service = new DefaultInventoryService(repository);
+});
+
+beforeEach(async () => {
+  if (!url) return;
+  await db.query(`TRUNCATE app.catalogoutbox, app.processedsaleevent, app.stockmovement, app.deliveryreceiptitem, app.deliveryreceipt,
+    app.supplyorderproduct, app.supplyorder, app.productsupplier, app.supplier, app.productlocation, app.location, app.product RESTART IDENTITY`);
+});
+
+after(async () => {
+  if (url) await db.close();
+});
+
+const createProduct = (ean = "4006381333931", name = "Coffee") =>
+  service.createProduct({ name, ean, buyInPriceMinor: 120, salePriceMinor: 250, currency: "EUR" });
+
+const stock = async (productId: string) => (await service.getProduct(productId)).stockQuantity;
+
+test("products persist with database IDs; EAN is unique; catalog outbox row is written with each change", { skip }, async () => {
+  const product = await createProduct();
+  assert.equal(product.id, "1");
+  assert.equal(product.pricing.grossMarginPercent, 52);
+  await assert.rejects(createProduct(), ConflictError);
+  const updated = await service.updatePricing(product.id, { buyInPriceMinor: 100, salePriceMinor: 300, currency: "EUR" });
+  assert.equal(updated.version, 2);
+  assert.equal((await service.getProductByEan("4006381333931")).pricing.salePriceMinor, 300);
+  await assert.rejects(service.getProduct("not-a-number"), NotFoundError);
+
+  const outbox = await db.query("SELECT productversion, status, payload FROM app.catalogoutbox ORDER BY createdat");
+  assert.deepEqual(outbox.rows.map((row) => [Number(row.productversion), row.status]), [[1, "pending"], [2, "pending"]]);
+  assert.equal(outbox.rows[1].payload.product.salePriceMinor, 300);
+  assert.equal("buyInPriceMinor" in outbox.rows[1].payload.product, false);
+});
+
+test("catalog outbox dispatch claims each event once, retries failures, and marks publication", { skip }, async () => {
+  await createProduct();
+  const published: CatalogProductChangedEvent[] = [];
+  let fail = true;
+  const outbox = new PostgresCatalogOutbox(db);
+  const dispatcher = new CatalogOutboxDispatcher(outbox, {
+    async publish(event) {
+      if (fail) throw new Error("SalesDown");
+      published.push(event);
+    },
+  });
+  assert.deepEqual(await dispatcher.dispatchBatch(), { published: 0, deferred: 1 });
+  const pending = await db.query("SELECT status, attempts, lasterrorcode, availableat > now() AS later FROM app.catalogoutbox");
+  assert.deepEqual(pending.rows[0], { status: "pending", attempts: 1, lasterrorcode: "Error", later: true });
+
+  await db.query("UPDATE app.catalogoutbox SET availableat = now()");
+  fail = false;
+  const [first, second] = await Promise.all([dispatcher.dispatchBatch(), dispatcher.dispatchBatch()]);
+  assert.equal(first.published + second.published, 1, "two workers must not both publish the event");
+  assert.equal(published.length, 1);
+  assert.equal((await db.query("SELECT status FROM app.catalogoutbox")).rows[0].status, "published");
+});
+
+test("stock adjustments are idempotent and never go negative", { skip }, async () => {
+  const product = await createProduct();
+  const request = { productId: product.id, delta: 5, reason: "manual_adjustment" as const, employeeId: EMPLOYEE, idempotencyKey: "adj-1", note: "count" };
+  const first = await service.adjustStock(request);
+  const replay = await service.adjustStock(request);
+  assert.equal(first.replayed, false);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.adjustment.id, first.adjustment.id);
+  assert.equal(await stock(product.id), 5);
+  await assert.rejects(service.adjustStock({ ...request, delta: 6 }), ConflictError);
+  await assert.rejects(service.adjustStock({ ...request, delta: -6, idempotencyKey: "adj-2" }), ValidationError);
+  assert.equal(await stock(product.id), 5);
+  assert.deepEqual((await service.listStockMovements(product.id)).map((m) => [m.delta, m.quantityAfter, m.reason]), [[5, 5, "manual_adjustment"]]);
+});
+
+test("locations, suppliers, supply orders and deliveries update stock and order progress together", { skip }, async () => {
+  const product = await createProduct();
+  const location = await service.createLocation({ code: "A-01", name: "Aisle 1" });
+  await assert.rejects(service.createLocation({ code: "a-01", name: "Duplicate" }), ConflictError);
+  await service.assignProductLocation(product.id, location.id);
+  assert.deepEqual((await service.listProducts({ locationId: location.id })).map((p) => p.id), [product.id]);
+
+  const supplier = await service.createSupplier({ name: "Roastery", externalReference: "SUP-1" });
+  await service.assignProductSupplier(product.id, supplier.id, "R-100");
+  await assert.rejects(service.assignProductSupplier(product.id, supplier.id), ConflictError);
+  const order = await service.createSupplyOrder({ supplierId: supplier.id, items: [{ productId: product.id, orderedQuantity: 10 }], createdByEmployeeId: EMPLOYEE });
+  await service.submitSupplyOrder(order.id);
+
+  const delivery = { supplyOrderId: order.id, idempotencyKey: "dlv-1", items: [{ ean: product.ean, quantity: 4 }], receivedByEmployeeId: EMPLOYEE };
+  const first = await service.receiveDelivery(delivery);
+  const replay = await service.receiveDelivery(delivery);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.receipt.id, first.receipt.id);
+  assert.equal((await service.getSupplyOrder(order.id)).status, "partially_received");
+  await assert.rejects(service.receiveDelivery({ ...delivery, idempotencyKey: "dlv-2", items: [{ ean: product.ean, quantity: 7 }] }), ConflictError);
+  await service.receiveDelivery({ ...delivery, idempotencyKey: "dlv-3", items: [{ ean: product.ean, quantity: 6 }] });
+
+  const completed = await service.getSupplyOrder(order.id);
+  assert.equal(completed.status, "received");
+  assert.equal(completed.items[0]!.receivedQuantity, 10);
+  assert.equal(await stock(product.id), 10);
+  const receipts = await service.listWarehouseReceipts({ type: "supplier_purchase" });
+  assert.equal(receipts.length, 2);
+  assert.equal(receipts[0]!.counterparty?.name, "Roastery");
+});
+
+test("completed-sale events deduct stock exactly once and atomically", { skip }, async () => {
+  const coffee = await createProduct();
+  const bread = await createProduct("5901234123457", "Bread");
+  await service.adjustStock({ productId: coffee.id, delta: 3, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "c" });
+  await service.adjustStock({ productId: bread.id, delta: 1, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "b" });
+
+  const sale = { eventId: "sale-completed-1", saleId: "order-1", occurredAt: new Date().toISOString(), items: [{ productId: coffee.id, quantity: 2 }] };
+  assert.equal((await repository.applySaleCompleted(sale)).replayed, false);
+  const replay = await repository.applySaleCompleted(sale);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.movements.length, 1);
+  await assert.rejects(repository.applySaleCompleted({ ...sale, items: [{ productId: coffee.id, quantity: 1 }] }), ConflictError);
+
+  // Bread is short: nothing in this sale may be applied.
+  await assert.rejects(repository.applySaleCompleted({ ...sale, eventId: "sale-completed-2", items: [{ productId: coffee.id, quantity: 1 }, { productId: bread.id, quantity: 2 }] }), ConflictError);
+  assert.equal(await stock(coffee.id), 1);
+  assert.equal(await stock(bread.id), 1);
+  assert.equal((await db.query("SELECT 1 FROM app.processedsaleevent WHERE eventid = 'sale-completed-2'")).rowCount, 0);
+});
+
+test("concurrent checkouts cannot oversell, duplicates apply once, and opposite lock orders do not deadlock", { skip }, async () => {
+  const milk = await createProduct("96385074", "Oat milk");
+  const bread = await createProduct("5901234123457", "Bread");
+  await service.adjustStock({ productId: milk.id, delta: 10, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "m" });
+  await service.adjustStock({ productId: bread.id, delta: 100, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "b" });
+  const occurredAt = new Date().toISOString();
+
+  const results = await Promise.allSettled(Array.from({ length: 25 }, (_, index) =>
+    repository.applySaleCompleted({ eventId: `milk-${index}`, saleId: `s-${index}`, occurredAt, items: [{ productId: milk.id, quantity: 1 }] })));
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 10);
+  assert.ok(results.every((r) => r.status === "fulfilled" || r.reason instanceof ConflictError));
+  assert.equal(await stock(milk.id), 0);
+
+  const duplicate = { eventId: "dup", saleId: "s-dup", occurredAt, items: [{ productId: bread.id, quantity: 1 }] };
+  const duplicates = await Promise.all(Array.from({ length: 5 }, () => repository.applySaleCompleted(duplicate)));
+  assert.equal(duplicates.filter((r) => !r.replayed).length, 1);
+  assert.equal(await stock(bread.id), 99);
+
+  await service.adjustStock({ productId: milk.id, delta: 100, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "m2" });
+  await Promise.all(Array.from({ length: 20 }, (_, index) => repository.applySaleCompleted({
+    eventId: `mixed-${index}`, saleId: `m-${index}`, occurredAt,
+    items: index % 2 ? [{ productId: milk.id, quantity: 1 }, { productId: bread.id, quantity: 1 }] : [{ productId: bread.id, quantity: 1 }, { productId: milk.id, quantity: 1 }],
+  })));
+  assert.equal(await stock(milk.id), 80);
+  assert.equal(await stock(bread.id), 79);
+});

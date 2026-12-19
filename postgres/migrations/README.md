@@ -37,7 +37,7 @@ Each database has a separate migration directory. `V20261217_01` is additive. `V
 
 ## Fresh installs
 
-Fresh installs use `postgres/init/{employees,inventory,sales}` only. Existing volumes do not rerun entrypoint initialization. Compose keeps the old named-volume keys and container names, pins PostgreSQL 16, maps the databases to module service names, and uses the original host ports 5432–5434 by default. Override the `*_HOST_PORT` settings if these ports are occupied. Inspect the major version and backup before attaching any older volume; PostgreSQL data directories cannot be safely downgraded by changing the image tag.
+Fresh installs use `postgres/init/{employees,inventory,sales}` only. Existing volumes do not rerun entrypoint initialization. Compose keeps the old named-volume keys and container names, pins PostgreSQL 19 (the major version of the existing local volumes), maps the databases to module service names, and uses the original host ports 5432–5434 by default. Each primary also has a streaming-replication hot standby on host ports 5435–5437; see [`../replication/README.md`](../replication/README.md). Override the `*_HOST_PORT` settings if these ports are occupied. Inspect the major version and backup before attaching any older volume; PostgreSQL data directories cannot be safely downgraded by changing the image tag.
 
 ## Logical catalog replication
 

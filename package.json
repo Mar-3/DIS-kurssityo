@@ -17,16 +17,21 @@
     "test:server": "tsx --test server/tests/*.test.ts",
     "generate:eans": "node ./scripts/generate-eans.js",
     "build": "npm run build:server && vite build",
-    "start": "node server/dist/main.js"
+    "start": "node server/dist/main.js",
+    "test:server:postgres": "tsx --test --test-concurrency=1 server/tests/postgres/*.test.ts"
   },
   "dependencies": {
+    "dev": "^0.1.5",
     "express": "^5.1.0",
+    "pg": "^8.23.1",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "run": "^3.0.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
     "@vitejs/plugin-react": "^4.7.0",
     "concurrently": "^9.2.0",
     "tsx": "^4.20.0",

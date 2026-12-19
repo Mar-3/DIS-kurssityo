@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ConflictError, DependencyUnavailableError, NotFoundError, ValidationError } from "../../../shared/errors/app-error.js";
 import type { InventoryRepository, InventoryService } from "./ports.js";
 import { assertValidEan } from "../domain/ean.js";
@@ -321,14 +321,15 @@ export class DefaultInventoryService implements InventoryService {
     if (!input.supplierId && !input.supplyOrderId) {
       throw new ValidationError([{ field: "supplierId", issue: "A supplier or supply order is required for a purchase receipt." }]);
     }
-    const requestFingerprint = JSON.stringify({
+    // SHA-256 of the canonical request, so a retry with the same key can be told apart from a different delivery.
+    const requestFingerprint = sha256(JSON.stringify({
       supplierId: input.supplierId ?? null,
       supplyOrderId: input.supplyOrderId ?? null,
       supplierDeliveryReference: input.supplierDeliveryReference ?? null,
       items: input.items.map((item) => ({ ean: item.ean, quantity: item.quantity, supplyOrderItemId: item.supplyOrderItemId ?? null })),
       receivedByEmployeeId: input.receivedByEmployeeId,
       note: input.note ?? null,
-    });
+    }));
     const prior = await this.repository.findDeliveryReceiptByIdempotencyKey(idempotencyKey);
     if (prior) {
       if (prior.payloadFingerprint !== requestFingerprint) {
@@ -464,6 +465,10 @@ export class DefaultInventoryService implements InventoryService {
       await this.catalogPublisher.publish(toCatalogProductChangedEvent(this.createId(), product));
     }
   }
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 function validateReorderLevel(value: number | undefined): void {

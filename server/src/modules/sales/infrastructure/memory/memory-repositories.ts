@@ -22,7 +22,15 @@ export class MemoryProductCatalogRepository implements ProductCatalogRepository 
   }
 
   async replace(product: Product): Promise<void> {
+    // Keyed by EAN: drop the old entry when Inventory changes a product's EAN.
+    for (const [ean, current] of this.products) {
+      if (current.productId === product.productId && ean !== product.ean) this.products.delete(ean);
+    }
     this.products.set(product.ean, { ...product });
+  }
+
+  async list(): Promise<Product[]> {
+    return [...this.products.values()].map((product) => ({ ...product })).sort((left, right) => left.name.localeCompare(right.name));
   }
 }
 
@@ -101,6 +109,10 @@ export class MemoryReceiptRepository implements ReceiptRepository {
   async findByOrderId(orderId: Id): Promise<Receipt | null> {
     const receipt = this.receipts.get(orderId);
     return receipt ? cloneReceipt(receipt) : null;
+  }
+
+  async list(): Promise<Receipt[]> {
+    return [...this.receipts.values()].map(cloneReceipt).sort((left, right) => right.issuedAt.localeCompare(left.issuedAt));
   }
 }
 

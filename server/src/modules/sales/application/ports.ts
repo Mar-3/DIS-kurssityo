@@ -11,6 +11,8 @@ import type {
 
 export interface ProductCatalogRepository {
   findByEan(ean: string): Promise<Product | null>;
+  /** Optional: the whole local catalog, for product pickers. */
+  list?(): Promise<Product[]>;
 }
 
 export interface CartRepository {
@@ -37,6 +39,8 @@ export interface PaymentRepository {
 export interface ReceiptRepository {
   create(receipt: Receipt): Promise<void>;
   findByOrderId(orderId: Id): Promise<Receipt | null>;
+  /** Optional: receipts newest first, for receipt history and warehouse billing. */
+  list?(): Promise<Receipt[]>;
 }
 
 export interface OutboxRepository {

@@ -9,6 +9,9 @@ erDiagram
         BIGINT buyinpriceminor "NOT NULL CHECK >= 0"
         BIGINT salepriceminor "NOT NULL CHECK >= 0"
         CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
+        TIMESTAMPTZ pricingupdatedat "NOT NULL DEFAULT now()"
+        BIGINT stockquantity "NOT NULL DEFAULT 0 CHECK >= 0"
+        BIGINT reorderlevel "NULLABLE CHECK >= 0"
         BIGINT version "NOT NULL DEFAULT 1 CHECK > 0"
         TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
         TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
@@ -16,11 +19,25 @@ erDiagram
 
     location {
         BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
+        VARCHAR_80 code "NOT NULL; UNIQUE case-insensitive"
         VARCHAR_200 name "NOT NULL"
-        BIGINT productid FK "NOT NULL"
-        BIGINT quantity "NOT NULL DEFAULT 0 CHECK >= 0"
-        VARCHAR_80 code "NULLABLE; UNIQUE with productid"
+        VARCHAR_1000 description
         BOOLEAN active "NOT NULL DEFAULT true"
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+        TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
+    }
+
+    productlocation {
+        BIGINT productid PK, FK "NOT NULL"
+        BIGINT locationid PK, FK "NOT NULL"
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
+    }
+
+    productsupplier {
+        BIGINT productid PK, FK "NOT NULL"
+        BIGINT supplierid PK, FK "NOT NULL"
+        VARCHAR_120 supplierproductcode
+        TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
     }
 
     supplier {
@@ -94,14 +111,16 @@ erDiagram
         BIGINT quantityafter "NOT NULL CHECK >= 0"
         VARCHAR_24 reason "NOT NULL CHECK delivery_receipt, sale, manual_adjustment, correction"
         VARCHAR_200 referenceid "NOT NULL"
-        UUID eventid "PARTIAL UNIQUE with productid when not null"
+        VARCHAR_200 eventid "PARTIAL UNIQUE with productid when not null"
+        VARCHAR_200 idempotencykey UK "NULLABLE; manual adjustments"
+        VARCHAR_1000 note
         BIGINT actoremployeeid "NULLABLE NO FK"
         TIMESTAMPTZ occurredat "NOT NULL"
     }
 
     processedsaleevent {
-        UUID eventid PK
-        BIGINT saleid "NOT NULL NO FK"
+        VARCHAR_200 eventid PK
+        VARCHAR_200 saleid "NOT NULL NO FK"
         CHAR_64 payloadfingerprint "NOT NULL"
         TIMESTAMPTZ appliedat "NOT NULL DEFAULT now()"
         JSONB result "NOT NULL DEFAULT empty object"
@@ -121,7 +140,10 @@ erDiagram
         VARCHAR_100 lasterrorcode
     }
 
-    product ||--o{ location : "stored at"
+    product ||--o{ productlocation : "stored at"
+    location ||--o{ productlocation : "holds"
+    product ||--o{ productsupplier : "supplied by"
+    supplier ||--o{ productsupplier : "supplies"
     product ||--o{ supplyorderproduct : "ordered as"
     supplier ||--o{ supplyorder : "receives"
     supplyorder ||--o{ supplyorderproduct : "contains"

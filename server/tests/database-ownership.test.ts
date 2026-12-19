@@ -16,15 +16,15 @@ test('fresh database initialization allocates only module-owned tables', () => {
 
   assert.deepEqual(ownedTables(employees), ['role', 'employee', 'useraccount', 'rolepermissionlink', 'auditrecord']);
   assert.deepEqual(ownedTables(inventory), [
-    'product', 'location', 'supplier', 'supplyorder', 'supplyorderproduct', 'deliveryreceipt',
+    'product', 'location', 'productlocation', 'supplier', 'productsupplier', 'supplyorder', 'supplyorderproduct', 'deliveryreceipt',
     'deliveryreceiptitem', 'stockmovement', 'processedsaleevent', 'catalogoutbox',
   ]);
   assert.deepEqual(ownedTables(sales), ['customer', 'customerorder', 'orderitem', 'payment', 'receipt', 'salesoutbox', 'product']);
 
   assert.deepEqual(references(employees).sort(), ['employee', 'employee', 'role', 'role'].sort());
   assert.deepEqual(references(inventory).sort(), [
-    'deliveryreceipt', 'location', 'product', 'product', 'product', 'product', 'product', 'supplier', 'supplier',
-    'supplyorder', 'supplyorder', 'supplyorderproduct',
+    'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product',
+    'supplier', 'supplier', 'supplier', 'supplyorder', 'supplyorder', 'supplyorderproduct',
   ].sort());
   assert.deepEqual(references(sales).sort(), ['customer', 'customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
   assert.match(sales, /handleremployeeid BIGINT NOT NULL,\s*roleid BIGINT,/);
@@ -55,4 +55,16 @@ test('existing database cleanup is explicitly gated and preserves data rows', ()
   }
   const salesCleanup = read('postgres/migrations/sales/V20261217_02__retire_empty_nonowned_tables.sql');
   assert.match(salesCleanup, /app\.product/); // Product is retained as the replicated catalog.
+});
+
+test('each primary has a streaming standby; Inventory and Sales are synchronous', () => {
+  const compose = read('postgres/docker-compose.yml');
+  for (const module of ['employees', 'inventory', 'sales']) {
+    assert.match(compose, new RegExp(`\\n  ${module}-standby:`));
+    assert.match(compose, new RegExp(`STANDBY_NAME: ${module}_standby`));
+    assert.ok(read(`postgres/init/${module}/90-streaming-replication.sh`).includes('/replication/configure-primary.sh'));
+  }
+  assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 \(inventory_standby\)"/);
+  assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 \(sales_standby\)"/);
+  assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: ""/);
 });

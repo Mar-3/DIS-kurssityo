@@ -1,28 +1,75 @@
 
+# Each module database has a primary (writes) and a hot standby (read-only copy) kept
+# up to date with PostgreSQL streaming replication. Inventory and Sales replicate
+# synchronously; Employees asynchronously. Inventory additionally publishes the product
+# catalog to Sales with logical replication. See postgres/replication/README.md.
+
+x-postgres-image: &postgres-image postgres:19
+
+x-healthcheck: &healthcheck
+  test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+  interval: 5s
+  timeout: 3s
+  retries: 20
+
+x-streaming-replication: &streaming-replication
+  STREAMING_REPLICATION_USER: ${STREAMING_REPLICATION_USER:-streaming_replicator}
+  STREAMING_REPLICATION_PASSWORD: ${STREAMING_REPLICATION_PASSWORD:-dev_streaming_replication_only}
+
+x-standby: &standby
+  image: *postgres-image
+  user: postgres
+  entrypoint: ["/replication/start-standby.sh"]
+  command: []
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h /var/run/postgresql"]
+    interval: 5s
+    timeout: 3s
+    retries: 60
+
 services:
   employees:
-    image: postgres:16
+    image: *postgres-image
     container_name: database1
     ports:
       - "${EMPLOYEES_HOST_PORT:-5432}:5432"
     environment:
+      <<: *streaming-replication
       POSTGRES_USER: ${EMPLOYEES_DB_USER:-un1}
       POSTGRES_PASSWORD: ${EMPLOYEES_DB_PASSWORD:-pw1}
       POSTGRES_DB: ${EMPLOYEES_DB_NAME:-db1}
+      STREAMING_REPLICATION_SLOT: employees_standby_slot
+      # Async: accounts and access rights change rarely (see replication README).
+      SYNCHRONOUS_STANDBY_NAMES: ""
     volumes:
       - db1_data:/var/lib/postgresql
       - ./init/employees:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+      - ./replication:/replication:ro
+    healthcheck: *healthcheck
+  employees-standby:
+    <<: *standby
+    container_name: database1_standby
+    depends_on: [employees]
+    ports:
+      - "${EMPLOYEES_STANDBY_HOST_PORT:-5435}:5432"
+    environment:
+      <<: *streaming-replication
+      POSTGRES_USER: ${EMPLOYEES_DB_USER:-un1}
+      POSTGRES_DB: ${EMPLOYEES_DB_NAME:-db1}
+      PRIMARY_HOST: employees
+      STREAMING_REPLICATION_SLOT: employees_standby_slot
+      STANDBY_NAME: employees_standby
+    volumes:
+      - db1_standby_data:/var/lib/postgresql
+      - ./replication:/replication:ro
+
   inventory:
-    image: postgres:16
+    image: *postgres-image
     container_name: database2
     ports:
       - "${INVENTORY_HOST_PORT:-5433}:5432"
     environment:
+      <<: *streaming-replication
       POSTGRES_USER: ${INVENTORY_DB_USER:-un2}
       POSTGRES_PASSWORD: ${INVENTORY_DB_PASSWORD:-pw2}
       POSTGRES_DB: ${INVENTORY_DB_NAME:-db2}
@@ -30,37 +77,76 @@ services:
       INVENTORY_CATALOG_REPLICATION_PASSWORD: ${INVENTORY_CATALOG_REPLICATION_PASSWORD:-dev_catalog_replication_only}
       INVENTORY_CATALOG_COPY_DATA: ${INVENTORY_CATALOG_COPY_DATA:-true}
       INVENTORY_DB_NAME: ${INVENTORY_DB_NAME:-db2}
+      STREAMING_REPLICATION_SLOT: inventory_standby_slot
+      # Sync: a commit returns only after the standby has flushed it.
+      SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 (inventory_standby)"
     volumes:
       - db2_data:/var/lib/postgresql
       - ./init/inventory:/docker-entrypoint-initdb.d:ro
+      - ./replication:/replication:ro
     command: ["postgres", "-c", "wal_level=logical"]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+    healthcheck: *healthcheck
+  inventory-standby:
+    <<: *standby
+    container_name: database2_standby
+    depends_on: [inventory]
+    ports:
+      - "${INVENTORY_STANDBY_HOST_PORT:-5436}:5432"
+    environment:
+      <<: *streaming-replication
+      POSTGRES_USER: ${INVENTORY_DB_USER:-un2}
+      POSTGRES_DB: ${INVENTORY_DB_NAME:-db2}
+      PRIMARY_HOST: inventory
+      STREAMING_REPLICATION_SLOT: inventory_standby_slot
+      STANDBY_NAME: inventory_standby
+    # Same wal_level as the primary so a promoted standby can keep publishing the catalog.
+    command: ["-c", "wal_level=logical"]
+    volumes:
+      - db2_standby_data:/var/lib/postgresql
+      - ./replication:/replication:ro
+
   sales:
-    image: postgres:16
+    image: *postgres-image
     container_name: database3
     ports:
       - "${SALES_HOST_PORT:-5434}:5432"
     environment:
+      <<: *streaming-replication
       POSTGRES_USER: ${SALES_DB_USER:-un3}
       POSTGRES_PASSWORD: ${SALES_DB_PASSWORD:-pw3}
       POSTGRES_DB: ${SALES_DB_NAME:-db3}
       INVENTORY_CATALOG_REPLICATION_USER: ${INVENTORY_CATALOG_REPLICATION_USER:-inventory_catalog_replicator}
       INVENTORY_CATALOG_REPLICATION_PASSWORD: ${INVENTORY_CATALOG_REPLICATION_PASSWORD:-dev_catalog_replication_only}
       INVENTORY_CATALOG_COPY_DATA: ${INVENTORY_CATALOG_COPY_DATA:-true}
+      STREAMING_REPLICATION_SLOT: sales_standby_slot
+      # Sync: completed sales are financial records.
+      SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 (sales_standby)"
     volumes:
       - db3_data:/var/lib/postgresql
       - ./init/sales:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+      - ./replication:/replication:ro
+    healthcheck: *healthcheck
+  sales-standby:
+    <<: *standby
+    container_name: database3_standby
+    depends_on: [sales]
+    ports:
+      - "${SALES_STANDBY_HOST_PORT:-5437}:5432"
+    environment:
+      <<: *streaming-replication
+      POSTGRES_USER: ${SALES_DB_USER:-un3}
+      POSTGRES_DB: ${SALES_DB_NAME:-db3}
+      PRIMARY_HOST: sales
+      STREAMING_REPLICATION_SLOT: sales_standby_slot
+      STANDBY_NAME: sales_standby
+    volumes:
+      - db3_standby_data:/var/lib/postgresql
+      - ./replication:/replication:ro
 
 volumes:
   db1_data:
   db2_data:
   db3_data:
+  db1_standby_data:
+  db2_standby_data:
+  db3_standby_data:

@@ -52,12 +52,18 @@ export function createInventoryModule(context: ModuleContext, options: Inventory
   const catalogOutbox = options.catalogOutbox ?? new InMemoryInventoryOutbox();
   const salesReceiptReader = options.salesReceiptReader ?? new EmptySalesReceiptReader();
   const catalogOutboxDispatcher = new CatalogOutboxDispatcher(catalogOutbox, catalogPublisher);
-  // The memory path stages publication after a memory write. A PostgreSQL
-  // adapter must persist the catalog row and outbox record in one transaction.
+  // The PostgreSQL repository writes the outbox row in the same transaction as the
+  // product change. The memory repository cannot, so the event is enqueued after the write.
+  const transactionalOutbox = "writesCatalogOutbox" in repository && repository.writesCatalogOutbox === true;
   const queueCatalogEvent = {
     async publish(event: import("./contracts/events.js").CatalogProductChangedEvent) {
-      await catalogOutbox.enqueue(event, new Date().toISOString());
-      await catalogOutboxDispatcher.dispatchBatch(1);
+      if (!transactionalOutbox) {
+        await catalogOutbox.enqueue(event, new Date().toISOString());
+        await catalogOutboxDispatcher.dispatchBatch(1);
+        return;
+      }
+      // The change is already committed with its outbox row; a failed dispatch is retried by the background worker.
+      await catalogOutboxDispatcher.dispatchBatch(10).catch(() => undefined);
     },
   };
   const service = new DefaultInventoryService(repository, undefined, undefined, salesReceiptReader, queueCatalogEvent);
@@ -83,6 +89,8 @@ export { SaleCompletedConsumer } from "./application/sale-completed.consumer.js"
 export { CatalogOutboxDispatcher } from "./application/catalog-outbox.dispatcher.js";
 export { RecordingCatalogPublisher, RecordingInventoryAuditRecorder, EmptySalesReceiptReader } from "./infrastructure/memory/integration-fakes.js";
 export { InMemoryInventoryOutbox } from "./infrastructure/memory/inventory-outbox.js";
+export { PostgresInventoryRepository } from "./infrastructure/postgres/inventory.repository.js";
+export { PostgresCatalogOutbox } from "./infrastructure/postgres/catalog-outbox.js";
 export type * from "./contracts/events.js";
 export type * from "./contracts/outbox.js";
 export type * from "./domain/models.js";

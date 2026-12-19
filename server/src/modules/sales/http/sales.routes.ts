@@ -26,6 +26,15 @@ export function registerSalesRoutes(
   resolveEmployee: EmployeeResolver = () => null,
   guards: SalesRouteGuards = {},
 ): Router {
+  router.get("/products", ...(guards.productRead ?? []), asyncRoute(async (_req, res) => {
+    const items = (await sales.productCatalog.list?.()) ?? [];
+    res.json({ data: { items: items.filter((product) => product.active) } });
+  }));
+
+  router.get("/receipts", ...(guards.receiptRead ?? []), asyncRoute(async (_req, res) => {
+    res.json({ data: { items: await sales.receipts.list() } });
+  }));
+
   router.get("/products/:ean", ...(guards.productRead ?? []), asyncRoute(async (req, res) => {
     res.json({ data: { product: await sales.productLookup.findByEan(requiredParam(req, "ean")) } });
   }));
