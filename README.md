@@ -121,3 +121,37 @@ These credentials are for local development only. See `postgres/replication/READ
 
 - Stop the databases and keep their data: `docker compose -f postgres/docker-compose.yml down`.
 - Delete the data and reinitialize from the SQL files: `docker compose -f postgres/docker-compose.yml down -v`. This permanently deletes the local data.
+
+## Frontend Features
+
+The frontend is a React + Vite SPA served on port 5173. It talks to the backend only through `/api` (Vite proxies these requests in development), so the browser sees a single origin and no CORS setup is needed.
+
+### Pages by section
+
+| Section | Page | What you do |
+|---------|------|-------------|
+| Sales | Checkout | Scan/enter EAN, add items, pay Cash or Card → receipt with sequential ID |
+| Sales | Sales receipts | View customer purchases, print, refund, CSV export |
+| Inventory | Products & stock | View products, stock, margins; edit pricing and reorder level |
+| Inventory | Receive delivery | Scan barcodes, record deliveries, book stock |
+| Inventory | Supply orders | Create supplier orders, submit them |
+| Inventory | Reorder list | See products below reorder level |
+| Inventory | Suppliers | Manage suppliers |
+| Inventory | Locations | Manage storage locations |
+| Inventory | Receipts & billing | View supplier and customer purchases |
+| Employees | Employees | Manage employee accounts |
+| Employees | Audit log | View audit trail |
+
+### Demo accounts (password `pass123` for all)
+
+| Account | Role | Pages |
+|---------|------|-------|
+| `admin1` | Database Administrator | All pages |
+| `manager1` | Sales Manager | Checkout, Sales receipts, Employees |
+| `warehouse1` | Warehouse employee | All inventory pages |
+| `cashier1` | Cashier | Checkout, Sales receipts |
+| `support1` | Customer Support | None yet |
+
+### Session and IDs
+- Sign-in uses `POST /api/employees/login`; the session cookie (`bean_counter_session`) is same-origin, no CORS needed.
+- Newly created products, receipts, and orders get UUID IDs (e.g. `0cf57ce1-...`) from `crypto.randomUUID()`, not short sequential names.
