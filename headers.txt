@@ -1,0 +1,14 @@
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: no-referrer
+Permissions-Policy: camera=(), microphone=(), geolocation=()
+X-Request-Id: b337b0b2-e914-47f0-a92f-2543a6a2ff34
+Set-Cookie: bean_counter_session=zd01patIRxE6fT_qnmZAVc0bDQgCjauUA6nsM8YeAgc; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800; Expires=Mon, 21 Dec 2026 23:28:53 GMT
+Content-Type: application/json; charset=utf-8
+Content-Length: 95
+ETag: W/"5f-EhMbrLNxuW9Zukl+690aAViykHo"
+Date: Mon, 21 Dec 2026 15:28:53 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+

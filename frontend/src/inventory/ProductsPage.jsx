@@ -287,7 +287,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
             </table>
           </div>
         )}
-      </Card>
+    </Card>
     </Drawer>
   );
 }

@@ -150,6 +150,28 @@ test("completed-sale events deduct stock exactly once and atomically", { skip },
   assert.equal((await db.query("SELECT 1 FROM app.processedsaleevent WHERE eventid = 'sale-completed-2'")).rowCount, 0);
 });
 
+test("duplicate sale lines are summed, and a refused sale can be retried after restocking", { skip }, async () => {
+  const coffee = await createProduct();
+  await service.adjustStock({ productId: coffee.id, delta: 3, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "c" });
+  const occurredAt = new Date().toISOString();
+
+  const tooMany = { eventId: "dup-lines", saleId: "order-dup", occurredAt, items: [{ productId: coffee.id, quantity: 2 }, { productId: coffee.id, quantity: 2 }] };
+  await assert.rejects(repository.applySaleCompleted(tooMany), ConflictError);
+  assert.equal(await stock(coffee.id), 3);
+  assert.equal((await db.query("SELECT 1 FROM app.processedsaleevent WHERE eventid = 'dup-lines'")).rowCount, 0, "the refused event is not recorded");
+
+  await service.adjustStock({ productId: coffee.id, delta: 1, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: "restock" });
+  const applied = await repository.applySaleCompleted(tooMany);
+  assert.equal(applied.replayed, false);
+  assert.equal(applied.movements.length, 1, "one movement per product");
+  assert.equal(applied.movements[0]?.delta, -4);
+  assert.equal(await stock(coffee.id), 0);
+
+  await assert.rejects(repository.applySaleCompleted({ eventId: "bad-qty", saleId: "order-bad", occurredAt, items: [{ productId: coffee.id, quantity: 0 }] }), ValidationError);
+  await assert.rejects(repository.applySaleCompleted({ eventId: "missing", saleId: "order-missing", occurredAt, items: [{ productId: "999999", quantity: 1 }] }), NotFoundError);
+  assert.equal((await db.query("SELECT 1 FROM app.processedsaleevent WHERE eventid IN ('bad-qty', 'missing')")).rowCount, 0);
+});
+
 test("concurrent checkouts cannot oversell, duplicates apply once, and opposite lock orders do not deadlock", { skip }, async () => {
   const milk = await createProduct("96385074", "Oat milk");
   const bread = await createProduct("5901234123457", "Bread");
