@@ -20,3 +20,11 @@ cd backend && INVENTORY_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/d
 Database ownership boundary checks live in `database-ownership.test.ts`. They inspect the module initialization SQL, Compose mounts, and gated migration scripts without requiring PostgreSQL. They do not replace live schema, data, sequence, or replication verification.
 
 Employee/shared-auth and cross-module HTTP flows live in `employees-module.test.ts`, including the end-to-end catalog update, checkout, payment, stock deduction, and replay case.
+
+Business rule tests:
+
+- `access-control.test.ts`: which permissions each role gets, that locked accounts and former employees get none, password hashing, login failures and their audit entries, who may create employees and read the audit log, and validation of new employees.
+- `sale-flow-rules.test.ts`: cart locking and expiry, checkout refusing inactive or repriced products, per-employee idempotency, one payment per order, declined and approved cards, and the Sales module wired to the real Inventory consumer (stock deducted once per sale, retries safe, reorder list updated, short sales refused without partial deductions).
+- `stock-rules.test.ts`: how Inventory applies a completed sale: all-or-nothing, duplicate lines summed, malformed events rejected, retry after restocking, and the stock movement audit trail.
+
+Tests marked `todo` describe known gaps in the code. They run and report, but do not fail the suite. Remove the `todo` option once the gap is fixed.
