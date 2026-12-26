@@ -25,7 +25,7 @@ Employee/shared-auth and cross-module HTTP flows live in `employees-module.test.
 
 Business rule tests:
 
-- `access-control.test.ts`: which permissions each role gets, that locked accounts and former employees get none, password hashing, login failures and their audit entries, who may create employees and read the audit log, and validation of new employees.
+- `access-control.test.ts`: which permissions each role gets, that locked accounts and former employees get none, password hashing, login failures and their audit entries, the limit of 10 failed sign-ins per username in 15 minutes, who may create employees and read the audit log, and validation of new employees.
 - `sale-flow-rules.test.ts`: cart locking and expiry, checkout refusing inactive or repriced products, per-employee idempotency, one payment per order, declined and approved cards, and the Sales module wired to the real Inventory consumer (stock deducted once per sale, retries safe, reorder list updated, short sales refused without partial deductions).
 - `stock-rules.test.ts`: how Inventory applies a completed sale: all-or-nothing, duplicate lines summed, malformed events rejected, retry after restocking, and the stock movement audit trail.
 

@@ -13,6 +13,7 @@ import { requirePermissions, requireRoles } from "../src/http/middleware/authori
 import { createEmployeesRouter, resolveEmployeeAuthorization } from "../src/modules/employees/index.js";
 import { employeePermissions } from "../src/modules/employees/permissions.js";
 import { hashDemoPassword, ScryptPasswordHasher } from "../src/modules/employees/application/password-hasher.js";
+import { LoginLimiter } from "../src/modules/employees/application/login-limiter.js";
 import type { EmployeeLoginRecord } from "../src/modules/employees/application/ports.js";
 import { InMemoryEmployeeRepository } from "../src/modules/employees/infrastructure/memory/employee.repository.js";
 import { inventoryPermissions } from "../src/modules/inventory/inventory-permissions.js";
@@ -207,6 +208,40 @@ test("login rejects wrong passwords, unknown users, and inactive accounts, and a
     const audit = await repository.listRecent(10);
     assert.equal(audit.filter((event) => event.action === "LOGIN_FAILED" && !event.success).length, attempts.length);
   });
+});
+
+test("the eleventh sign-in after ten failures is refused, even with the right password", async () => {
+  await withEmployeesApp(async ({ baseUrl, repository }) => {
+    const url = `${baseUrl}/api/employees/login`;
+    for (const username of ["cashier1", "nobody"]) {
+      // Sent together: parallel guesses must not get past the limit either.
+      const statuses = await Promise.all(Array.from({ length: 12 }, async (_, index) =>
+        (await postJson(url, { username: index % 2 ? username : username.toUpperCase(), password: "wrong" })).status));
+      assert.equal(statuses.filter((status) => status === 401).length, 10, username);
+      assert.equal(statuses.filter((status) => status === 429).length, 2, "unknown usernames are limited the same way");
+    }
+    const blocked = await postJson(url, { username: "cashier1", password: "pass123" });
+    assert.equal(blocked.status, 429);
+    assert(Number(blocked.headers.get("retry-after")) > 0);
+    assert.equal(((await blocked.json()) as { error: { code: string } }).error.code, "TOO_MANY_ATTEMPTS");
+    assert.equal((await postJson(url, { username: "manager1", password: "pass123" })).status, 200, "other accounts are unaffected");
+
+    repository.findLoginByUsername = async () => { throw new Error("database unavailable"); };
+    for (let attempt = 0; attempt < 11; attempt += 1) assert.equal((await postJson(url, { username: "admin1", password: "pass123" })).status, 500);
+  });
+});
+
+test("a successful sign-in clears the failures, and the limit ends after 15 minutes", () => {
+  let time = 0;
+  const limiter = new LoginLimiter(() => time);
+  for (let attempt = 0; attempt < 9; attempt += 1) assert.equal(limiter.begin("ada"), 0);
+  limiter.succeeded("ada");
+  for (let attempt = 0; attempt < 10; attempt += 1) assert.equal(limiter.begin("ada"), 0);
+  assert.equal(limiter.begin("ada"), 900);
+  time = 15 * 60_000 - 1;
+  assert.equal(limiter.begin("ada"), 1);
+  time += 1;
+  assert.equal(limiter.begin("ada"), 0);
 });
 
 test("successful login audits the user and the username match ignores case", async () => {
