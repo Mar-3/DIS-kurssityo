@@ -98,6 +98,8 @@ CREATE TABLE app.deliveryreceipt (
     note VARCHAR(1000),
     CHECK (supplierid IS NOT NULL OR supplyorderid IS NOT NULL)
 );
+CREATE UNIQUE INDEX deliveryreceipt_supplier_reference_uq
+    ON app.deliveryreceipt (supplierid, supplierdeliveryreference) WHERE supplierdeliveryreference IS NOT NULL;
 
 CREATE TABLE app.deliveryreceiptitem (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

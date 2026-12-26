@@ -176,13 +176,13 @@ function OrderDrawer({ orderId, supplierName, navigate, onClose, onChanged }) {
         {o.status === 'draft' && <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/inventory/supply-orders/${o.id}/submit`, { method: 'POST' }), 'Order submitted to supplier')}>Submit to supplier</button>}
         {(o.status === 'submitted' || o.status === 'partially_received') && <button type="button" className="primary" onClick={() => navigate('receiving')}>Receive delivery…</button>}
       </div>
-      {(o.status === 'draft' || o.status === 'submitted') && (
+      {(o.status === 'draft' || o.status === 'submitted' || o.status === 'partially_received') && (
         <form className="form-row" onSubmit={(event) => {
           const values = formValues(event);
           void act(() => api(`/inventory/supply-orders/${o.id}/cancel`, { method: 'POST', body: { reason: values.reason } }), 'Order cancelled');
         }}>
           <Field label="Cancellation reason"><input name="reason" required maxLength={500} /></Field>
-          <button className="danger" disabled={busy}>Cancel order</button>
+          <button className="danger" disabled={busy}>{o.status === 'partially_received' ? 'Cancel remaining items' : 'Cancel order'}</button>
         </form>
       )}
     </Drawer>

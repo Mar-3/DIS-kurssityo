@@ -83,7 +83,7 @@ erDiagram
         BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
         BIGINT supplierid FK "NULLABLE; at least supplierid or supplyorderid is required"
         BIGINT supplyorderid FK "NULLABLE; at least supplierid or supplyorderid is required"
-        VARCHAR_200 supplierdeliveryreference
+        VARCHAR_200 supplierdeliveryreference "UNIQUE per supplier when set"
         VARCHAR_200 idempotencykey UK "NOT NULL"
         CHAR_64 payloadfingerprint "NOT NULL"
         BIGINT receivedbyemployeeid "NOT NULL NO FK"

@@ -161,9 +161,13 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
 
       {can('products.manage') && (
         <Card title="Details">
-          <form onSubmit={(event) => {
+          <form key={`${p.name}|${p.ean}|${p.active}`} onSubmit={(event) => {
             const values = formValues(event);
-            void act(() => api(`/inventory/products/${p.id}`, { method: 'PATCH', body: { name: values.name, ean: values.ean, active: values.active === 'true' } }), 'Product updated');
+            // `expected` makes the server refuse the edit if someone else changed the product meanwhile.
+            void act(() => api(`/inventory/products/${p.id}`, {
+              method: 'PATCH',
+              body: { name: values.name, ean: values.ean, active: values.active === 'true', expected: { name: p.name, ean: p.ean, active: p.active } },
+            }), 'Product updated');
           }}>
             <fieldset disabled={busy} className="form-grid">
               <Field label="Name" wide><input name="name" defaultValue={p.name} required /></Field>
@@ -179,7 +183,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
         {can('prices.manage') ? (
           <form key={p.version} onSubmit={(event) => {
             const values = formValues(event);
-            void act(() => api(`/inventory/products/${p.id}/pricing`, { method: 'PUT', body: { buyInPriceMinor: toMinor(values.buyInPrice), salePriceMinor: toMinor(values.salePrice), currency: values.currency } }), 'Prices updated and published to checkout');
+            void act(() => api(`/inventory/products/${p.id}/pricing`, { method: 'PUT', body: { buyInPriceMinor: toMinor(values.buyInPrice), salePriceMinor: toMinor(values.salePrice), currency: values.currency, expected: { buyInPriceMinor: p.pricing.buyInPriceMinor, salePriceMinor: p.pricing.salePriceMinor, currency: p.pricing.currency } } }), 'Prices updated and published to checkout');
           }}>
             <fieldset disabled={busy} className="form-grid">
               <PricingFields defaults={{ buyIn: fromMinor(p.pricing.buyInPriceMinor), sale: fromMinor(p.pricing.salePriceMinor), currency: p.pricing.currency }} />

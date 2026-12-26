@@ -40,12 +40,22 @@ export interface UpdateProductInput {
   readonly name?: string;
   readonly ean?: string;
   readonly active?: boolean;
+  /**
+   * Values the editor saw before changing them. When given, the update is refused if any of
+   * them has changed since. Product versions are not used for this because every sale bumps them.
+   */
+  readonly expected?: { readonly name?: string; readonly ean?: string; readonly active?: boolean };
 }
 
-export interface UpdatePricingInput {
+export interface PricingValues {
   readonly buyInPriceMinor: MinorUnits;
   readonly salePriceMinor: MinorUnits;
   readonly currency: CurrencyCode;
+}
+
+export interface UpdatePricingInput extends PricingValues {
+  /** Prices the editor saw before changing them; see UpdateProductInput.expected. */
+  readonly expected?: PricingValues;
 }
 
 export interface StockAdjustment {

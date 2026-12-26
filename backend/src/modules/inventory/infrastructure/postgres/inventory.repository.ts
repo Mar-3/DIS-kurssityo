@@ -23,6 +23,7 @@ import type {
   UpdateProductInput,
   UpdateSupplierInput,
 } from "../../domain/models.js";
+import { assertDetailsUnchanged, assertPricingUnchanged } from "../../domain/edit-conflict.js";
 import { calculatePricing } from "../../domain/pricing.js";
 
 type Row = Record<string, unknown>;
@@ -117,6 +118,12 @@ export class PostgresInventoryRepository implements InventoryRepository {
     const key = dbId(id);
     if (!key) return null;
     return this.db.transaction(async (client) => {
+      if (input.expected) {
+        await lockProducts(client, [key]);
+        const current = await findProduct(client, key);
+        if (!current) return null;
+        assertDetailsUnchanged(current, input.expected);
+      }
       const result = await client.query(
         `UPDATE app.product SET name = COALESCE($2, name), ean = COALESCE($3, ean), active = COALESCE($4, active),
                 updatedat = $5, version = version + 1
@@ -134,6 +141,12 @@ export class PostgresInventoryRepository implements InventoryRepository {
     const key = dbId(id);
     if (!key) return null;
     return this.db.transaction(async (client) => {
+      if (pricing.expected) {
+        await lockProducts(client, [key]);
+        const current = await findProduct(client, key);
+        if (!current) return null;
+        assertPricingUnchanged(current.pricing, pricing.expected);
+      }
       const result = await client.query(
         `UPDATE app.product SET buyinpriceminor = $2, salepriceminor = $3, currency = $4, pricingupdatedat = $5,
                 updatedat = $5, version = version + 1
@@ -366,6 +379,10 @@ export class PostgresInventoryRepository implements InventoryRepository {
       if (!supplier || !(await client.query("SELECT 1 FROM app.supplier WHERE id = $1 AND active", [supplier])).rowCount) {
         throw new NotFoundError("The active supplier was not found.");
       }
+      // The line inserts below lock their product rows in the order entered. Taking the same locks
+      // here in ascending ID order keeps them from deadlocking with sales and deliveries.
+      await client.query("SELECT id FROM app.product WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE",
+        [order.items.map((item) => dbId(item.productId)).filter((id) => id !== null)]);
       for (const item of order.items) {
         const product = dbId(item.productId);
         const found = product
@@ -440,7 +457,7 @@ export class PostgresInventoryRepository implements InventoryRepository {
       const current = await client.query("SELECT status, note FROM app.supplyorder WHERE id = $1 FOR UPDATE", [key]);
       const row = current.rows[0];
       if (!row) return null;
-      if (row.status !== "draft" && row.status !== "submitted") throw new ConflictError("This supply order can no longer be cancelled.");
+      if (row.status !== "draft" && row.status !== "submitted" && row.status !== "partially_received") throw new ConflictError("This supply order can no longer be cancelled.");
       const note = row.note ? `${row.note}\nCancellation: ${reason}` : `Cancellation: ${reason}`;
       await client.query(
         "UPDATE app.supplyorder SET status = 'cancelled', cancelledat = $2, updatedat = $2, note = $3, version = version + 1 WHERE id = $1",
@@ -456,12 +473,16 @@ export class PostgresInventoryRepository implements InventoryRepository {
     try {
       return await this.db.transaction((client) => this.receiveDeliveryInTransaction(client, input));
     } catch (error) {
-      // A concurrent request with the same key committed first: answer as a replay.
-      if (pgErrorCode(error) === "23505" && pgConstraint(error) === "deliveryreceipt_idempotencykey_key") {
-        const prior = await this.findDeliveryReceiptByIdempotencyKey(input.idempotencyKey);
-        if (prior && prior.payloadFingerprint === input.payloadFingerprint) return { receipt: prior, replayed: true };
-        throw new ConflictError("The idempotency key was already used for a different delivery receipt.");
-      }
+      const constraint = pgErrorCode(error) === "23505" ? pgConstraint(error) : undefined;
+      const duplicateKey = constraint === "deliveryreceipt_idempotencykey_key";
+      const duplicateReference = constraint === "deliveryreceipt_supplier_reference_uq";
+      if (!duplicateKey && !duplicateReference && !(error instanceof ConflictError)) throw error;
+      // A concurrent request with the same key may have committed first, which can also surface as a
+      // duplicate delivery reference or a supply order that is no longer open: answer as a replay.
+      const prior = await this.findDeliveryReceiptByIdempotencyKey(input.idempotencyKey);
+      if (prior && prior.payloadFingerprint === input.payloadFingerprint) return { receipt: prior, replayed: true };
+      if (duplicateKey) throw new ConflictError("The idempotency key was already used for a different delivery receipt.");
+      if (duplicateReference) throw new ConflictError("A receipt already exists for this supplier delivery reference.");
       throw error;
     }
   }
@@ -492,7 +513,8 @@ export class PostgresInventoryRepository implements InventoryRepository {
     const supplierId = input.supplierId ?? order?.supplierId;
     if (supplierId) {
       const supplier = dbId(supplierId);
-      if (!supplier || !(await client.query("SELECT 1 FROM app.supplier WHERE id = $1 AND active", [supplier])).rowCount) {
+      // Goods already on order may still arrive after the supplier was deactivated.
+      if (!supplier || !(await client.query("SELECT 1 FROM app.supplier WHERE id = $1 AND (active OR $2)", [supplier, order !== null])).rowCount) {
         throw new NotFoundError("The active supplier was not found.");
       }
       if (input.supplierDeliveryReference) {

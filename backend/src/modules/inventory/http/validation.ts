@@ -5,6 +5,7 @@ import type {
   CreateProductInput,
   CreateSupplierInput,
   CreateSupplyOrderInput,
+  PricingValues,
   UpdateLocationInput,
   UpdatePricingInput,
   UpdateProductInput,
@@ -77,8 +78,8 @@ export const createProductBody = parse<CreateProductInput>((input) => {
 
 export const updateProductBody = parse<UpdateProductInput>((input) => {
   const body = objectValue(input);
-  onlyKeys(body, ["name", "ean", "active"]);
-  if (!Object.keys(body).length) throw new ValidationError([{ field: "body", issue: "Must include at least one supported field." }]);
+  onlyKeys(body, ["name", "ean", "active", "expected"]);
+  if (!Object.keys(body).some((key) => key !== "expected")) throw new ValidationError([{ field: "body", issue: "Must include at least one supported field." }]);
   if (body.active !== undefined && typeof body.active !== "boolean") {
     throw new ValidationError([{ field: "active", issue: "Must be a boolean." }]);
   }
@@ -86,18 +87,39 @@ export const updateProductBody = parse<UpdateProductInput>((input) => {
     ...(body.name !== undefined ? { name: stringField(body.name, "name", { max: 200 }) } : {}),
     ...(body.ean !== undefined ? { ean: stringField(body.ean, "ean", { max: 14 }) } : {}),
     ...(body.active !== undefined ? { active: body.active as boolean } : {}),
+    ...(body.expected !== undefined ? { expected: expectedDetails(body.expected) } : {}),
   };
 });
 
+function expectedDetails(input: unknown): NonNullable<UpdateProductInput["expected"]> {
+  const value = objectValue(input);
+  onlyKeys(value, ["name", "ean", "active"]);
+  if (value.active !== undefined && typeof value.active !== "boolean") {
+    throw new ValidationError([{ field: "expected.active", issue: "Must be a boolean." }]);
+  }
+  return {
+    ...(value.name !== undefined ? { name: stringField(value.name, "expected.name", { max: 200 }) } : {}),
+    ...(value.ean !== undefined ? { ean: stringField(value.ean, "expected.ean", { max: 14 }) } : {}),
+    ...(value.active !== undefined ? { active: value.active as boolean } : {}),
+  };
+}
+
 export const pricingBody = parse<UpdatePricingInput>((input) => {
   const body = objectValue(input);
-  onlyKeys(body, ["buyInPriceMinor", "salePriceMinor", "currency"]);
-  return {
-    buyInPriceMinor: integerField(body.buyInPriceMinor, "buyInPriceMinor"),
-    salePriceMinor: integerField(body.salePriceMinor, "salePriceMinor"),
-    currency: stringField(body.currency, "currency", { max: 3 }),
-  };
+  onlyKeys(body, ["buyInPriceMinor", "salePriceMinor", "currency", "expected"]);
+  if (body.expected === undefined) return pricingValues(body);
+  const expected = objectValue(body.expected);
+  onlyKeys(expected, ["buyInPriceMinor", "salePriceMinor", "currency"]);
+  return { ...pricingValues(body), expected: pricingValues(expected, "expected.") };
 });
+
+function pricingValues(value: RecordValue, prefix = ""): PricingValues {
+  return {
+    buyInPriceMinor: integerField(value.buyInPriceMinor, `${prefix}buyInPriceMinor`),
+    salePriceMinor: integerField(value.salePriceMinor, `${prefix}salePriceMinor`),
+    currency: stringField(value.currency, `${prefix}currency`, { max: 3 }),
+  };
+}
 
 export const reorderLevelBody = parse<{ readonly minimumQuantity: number }>((input) => {
   const body = objectValue(input);

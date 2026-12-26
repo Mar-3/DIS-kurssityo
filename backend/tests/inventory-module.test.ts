@@ -220,6 +220,44 @@ test("supply order lifecycle rejects repeated submission and receiving after can
   assert.equal((await service.getProduct(product.id)).stockQuantity, 0);
 });
 
+test("goods on order can be received, or the rest cancelled, after the product and supplier are deactivated", async () => {
+  const { service } = fixture();
+  const product = await createProduct(service);
+  const supplier = await service.createSupplier({ name: "North Supply" });
+  await service.assignProductSupplier(product.id, supplier.id);
+  const order = await service.createSupplyOrder({ supplierId: supplier.id, items: [{ productId: product.id, orderedQuantity: 5 }], createdByEmployeeId: "employee-3" });
+  await service.submitSupplyOrder(order.id);
+  const delivery = { supplyOrderId: order.id, items: [{ ean: EAN, quantity: 2 }], receivedByEmployeeId: "employee-3" };
+  await service.receiveDelivery({ ...delivery, idempotencyKey: "first" });
+  await service.updateProduct(product.id, { active: false });
+  await service.updateSupplier(supplier.id, { active: false });
+
+  await service.receiveDelivery({ ...delivery, idempotencyKey: "second" });
+  assert.equal((await service.getProduct(product.id)).stockQuantity, 4);
+  await assert.rejects(service.receiveDelivery({ ...delivery, supplyOrderId: undefined, supplierId: supplier.id, idempotencyKey: "direct" }), /Inactive products/);
+
+  const cancelled = await service.cancelSupplyOrder(order.id, "Supplier closed");
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.items[0]?.receivedQuantity, 4, "received goods stay on record");
+  assert.equal((await service.getProduct(product.id)).stockQuantity, 4);
+});
+
+test("product edits based on outdated values are refused, but stock changes do not block them", async () => {
+  const { service } = fixture();
+  const product = await createProduct(service);
+  const seen = { name: product.name, ean: product.ean, active: true };
+  await service.adjustStock({ productId: product.id, delta: 1, reason: "correction", employeeId: "e1", idempotencyKey: "stock" });
+  await service.updateProduct(product.id, { name: "First edit", expected: seen });
+  await assert.rejects(service.updateProduct(product.id, { name: "Second edit", expected: seen }), /changed by someone else/);
+  assert.equal((await service.getProduct(product.id)).name, "First edit");
+
+  const { buyInPriceMinor, salePriceMinor, currency } = product.pricing;
+  const expected = { buyInPriceMinor, salePriceMinor, currency };
+  await service.updatePricing(product.id, { ...expected, salePriceMinor: salePriceMinor + 100, expected });
+  await assert.rejects(service.updatePricing(product.id, { ...expected, salePriceMinor: salePriceMinor + 200, expected }), /changed by someone else/);
+  assert.equal((await service.getProduct(product.id)).pricing.salePriceMinor, salePriceMinor + 100);
+});
+
 test("delivery rejects over-receipt and invalid lines without changing stock", async () => {
   const { service } = fixture();
   const product = await createProduct(service);

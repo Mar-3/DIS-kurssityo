@@ -18,6 +18,7 @@ import type {
   UpdateProductInput,
   UpdateSupplierInput,
 } from "../../domain/models.js";
+import { assertDetailsUnchanged, assertPricingUnchanged } from "../../domain/edit-conflict.js";
 import { calculatePricing } from "../../domain/pricing.js";
 
 /** Volatile development adapter. Replace with an Inventory-owned PostgreSQL repository. */
@@ -86,6 +87,7 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   async updateProduct(id: string, input: UpdateProductInput, updatedAt: string): Promise<Product | null> {
     const current = this.products.get(id);
     if (!current) return null;
+    assertDetailsUnchanged(current, input.expected);
     if (input.ean && input.ean !== current.ean && [...this.products.values()].some((product) => product.id !== id && product.ean === input.ean)) {
       throw new ConflictError("A product with this EAN already exists.");
     }
@@ -104,6 +106,7 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   async updatePricing(id: string, pricing: UpdatePricingInput, updatedAt: string): Promise<Product | null> {
     const current = this.products.get(id);
     if (!current) return null;
+    assertPricingUnchanged(current.pricing, pricing.expected);
     const updated: Product = {
       ...current,
       pricing: calculatePricing(pricing.buyInPriceMinor, pricing.salePriceMinor, pricing.currency, updatedAt),
@@ -331,7 +334,7 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   async cancelSupplyOrder(id: string, reason: string, updatedAt: string): Promise<SupplyOrder | null> {
     const current = this.supplyOrders.get(id);
     if (!current) return null;
-    if (current.status !== "draft" && current.status !== "submitted") {
+    if (current.status !== "draft" && current.status !== "submitted" && current.status !== "partially_received") {
       throw new ConflictError("This supply order can no longer be cancelled.");
     }
     const updated: SupplyOrder = {
@@ -366,7 +369,8 @@ export class InMemoryInventoryRepository implements InventoryRepository {
     const supplierId = input.supplierId ?? order?.supplierId;
     if (supplierId) {
       const supplier = this.suppliers.get(supplierId);
-      if (!supplier || !supplier.active) throw new NotFoundError("The active supplier was not found.");
+      // Goods already on order may still arrive after the supplier was deactivated.
+      if (!supplier || (!supplier.active && !order)) throw new NotFoundError("The active supplier was not found.");
     }
     if (supplierId && input.supplierDeliveryReference && [...this.deliveryReceipts.values()].some((receipt) =>
       receipt.supplierId === supplierId && receipt.supplierDeliveryReference === input.supplierDeliveryReference)) {
