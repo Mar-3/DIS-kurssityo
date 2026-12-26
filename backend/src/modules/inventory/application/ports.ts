@@ -79,6 +79,8 @@ export interface InventoryRepository {
    */
   reserveStock(input: StockReservationInput): Promise<readonly StockShortage[]>;
   releaseStock(saleId: string): Promise<void>;
+  /** Units of the product in holds that have not expired. */
+  heldQuantity(productId: string, now: string): Promise<number>;
   /** Deducts a paid sale from stock and ends its reservation. */
   applySaleCompleted(input: {
     readonly eventId: string;
@@ -92,6 +94,8 @@ export interface InventoryService {
   createProduct(input: CreateProductInput): Promise<Product>;
   getProduct(id: string): Promise<Product>;
   getProductByEan(ean: string): Promise<Product>;
+  /** Units held for orders that are not paid yet, or paid but not deducted. They are still part of the physical stock. */
+  getHeldQuantity(productId: string): Promise<number>;
   listProducts(filters: {
     readonly query?: string;
     readonly active?: boolean;

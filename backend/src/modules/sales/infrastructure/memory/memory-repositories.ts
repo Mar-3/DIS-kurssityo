@@ -62,6 +62,9 @@ export class MemoryCartRepository implements CartRepository {
 export class MemoryOrderRepository implements OrderRepository {
   private readonly orders = new Map<Id, CustomerOrder>();
 
+  /** Without payments, no order counts as awaiting a card payment. */
+  constructor(private readonly payments?: Pick<PaymentRepository, "findByOrderId">) {}
+
   async create(order: CustomerOrder): Promise<void> {
     this.orders.set(order.id, cloneOrder(order));
   }
@@ -82,6 +85,20 @@ export class MemoryOrderRepository implements OrderRepository {
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
       .slice(0, limit)
       .map((order) => order.id);
+  }
+
+  async findAwaitingCard(productIds: readonly Id[], limit: number) {
+    const awaiting: Array<{ orderId: Id; items: Array<{ productId: Id; quantity: number }> }> = [];
+    const candidates = [...this.orders.values()]
+      .filter((order) => order.status === "pending_payment" && order.items.some((item) => productIds.includes(item.productId)))
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    for (const order of candidates) {
+      if (awaiting.length === limit) break;
+      const payments = (await this.payments?.findByOrderId(order.id)) ?? [];
+      if (!payments.some(({ status }) => status === "pending" || status === "processing")) continue;
+      awaiting.push({ orderId: order.id, items: order.items.map(({ productId, quantity }) => ({ productId, quantity })) });
+    }
+    return awaiting;
   }
 
   async save(order: CustomerOrder): Promise<void> {

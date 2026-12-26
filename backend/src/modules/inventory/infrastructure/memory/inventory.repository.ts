@@ -502,6 +502,12 @@ export class InMemoryInventoryRepository implements InventoryRepository {
     this.reservations.delete(saleId);
   }
 
+  async heldQuantity(productId: string, now: string): Promise<number> {
+    let held = 0;
+    for (const { quantities, expiresAt } of this.reservations.values()) if (expiresAt > now) held += quantities.get(productId) ?? 0;
+    return held;
+  }
+
   async applySaleCompleted(input: {
     readonly eventId: string;
     readonly saleId: string;
