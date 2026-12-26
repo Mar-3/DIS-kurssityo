@@ -59,6 +59,9 @@ CREATE TABLE app.payment (
     UNIQUE (idempotencyscope, idempotencykey)
 );
 
+-- An order can be paid only once.
+CREATE UNIQUE INDEX payment_one_success_per_order_uq ON app.payment (orderid) WHERE status = 'succeeded';
+
 CREATE TABLE app.receipt (
     id UUID PRIMARY KEY,
     orderid UUID NOT NULL UNIQUE REFERENCES app.customerorder(id) ON DELETE RESTRICT,
