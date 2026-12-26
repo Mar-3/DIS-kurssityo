@@ -15,6 +15,9 @@ import { SaleCompletionService } from "./sale-completion.service.js";
 import { StockHold } from "./stock-hold.js";
 
 export class PaymentService {
+  /** Provider calls in progress, by payment ID. */
+  private readonly starting = new Map<Id, Promise<Payment>>();
+
   constructor(
     private readonly orders: OrderRepository,
     private readonly payments: PaymentRepository,
@@ -114,13 +117,22 @@ export class PaymentService {
     if (attempt.sale) await this.completion.deliver(attempt.sale.event);
     if (attempt.payment.providerReference || isFinal(attempt.payment.status)) return { ...attempt.payment };
 
+    const { id } = attempt.payment;
+    const running = this.starting.get(id);
+    if (running) return running;
+    const start = this.startWithProvider(provider, attempt.payment).finally(() => this.starting.delete(id));
+    this.starting.set(id, start);
+    return start;
+  }
+
+  private async startWithProvider(provider: CardPaymentProvider, payment: Payment): Promise<Payment> {
     const result = await provider.initiate({
-      orderId,
-      amountMinor: attempt.payment.amountMinor,
-      currency: attempt.payment.currency,
-      idempotencyKey,
+      orderId: payment.orderId,
+      amountMinor: payment.amountMinor,
+      currency: payment.currency,
+      idempotencyKey: payment.idempotencyKey,
     });
-    return this.updateCardPayment(orderId, attempt.payment.id, (current) => {
+    return this.updateCardPayment(payment.orderId, payment.id, (current) => {
       // A concurrent retry or an early provider outcome may already have updated the attempt.
       if (current.providerReference) return current;
       return {
@@ -128,6 +140,25 @@ export class PaymentService {
         providerReference: result.providerReference,
         ...(isFinal(current.status) ? {} : { status: result.status, updatedAt: this.clock.now().toISOString() }),
       };
+    });
+  }
+
+  /**
+   * Gives up a card attempt that the provider never confirmed, so the order can be paid another way.
+   * Only for use after checking that the card was not charged. A confirmed attempt is refused: the
+   * provider's outcome settles it. Returns null when there is nothing to cancel.
+   */
+  async cancelUnconfirmedCard(orderId: Id): Promise<Payment | null> {
+    return this.completion.atomically(orderId, async ({ orders, payments }) => {
+      if (!await orders.findById(orderId)) throw new OrderNotFoundError(orderId);
+      const existing = await payments.findByOrderId(orderId);
+      if (existing.some((payment) => payment.status === "succeeded")) throw new PaymentAlreadyFinalError(orderId);
+      const open = existing.find((payment) => !isFinal(payment.status));
+      if (!open) return null;
+      if (open.providerReference || this.starting.has(open.id)) throw new PaymentInProgressError(orderId);
+      const cancelled: Payment = { ...open, status: "cancelled", updatedAt: this.clock.now().toISOString() };
+      await payments.save(cancelled);
+      return cancelled;
     });
   }
 

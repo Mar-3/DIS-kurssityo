@@ -512,6 +512,35 @@ test("undelivered sales are retried at least once a minute", async () => {
   }
 });
 
+test("a card attempt the provider never confirmed can be cancelled and paid in cash", async () => {
+  const calls: Array<{ resolve(value: { providerReference: string; status: "pending" }): void; reject(error: Error): void }> = [];
+  const sales = createSalesModule({ cardPaymentProvider: { initiate: () => new Promise((resolve, reject) => { calls.push({ resolve, reject }); }) } });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  const order = await sales.checkout.checkout({ cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "o" });
+  assert.equal(await sales.payments.cancelUnconfirmedCard(order.id), null, "nothing to cancel yet");
+
+  const start = sales.payments.beginCard(order.id, "card-1");
+  const doubleClick = sales.payments.beginCard(order.id, "card-1");
+  while (!calls.length) await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(sales.payments.cancelUnconfirmedCard(order.id), PaymentInProgressError, "the provider may still charge the card");
+  calls[0]!.reject(new Error("terminal timeout"));
+  await assert.rejects(start, /terminal timeout/);
+  await assert.rejects(doubleClick, /terminal timeout/);
+  assert.equal(calls.length, 1, "a repeated click does not start a second charge");
+
+  assert.equal((await sales.payments.cancelUnconfirmedCard(order.id))?.status, "cancelled");
+  assert.equal((await sales.payments.confirmCash(order.id, 1000, "cash")).payment.status, "succeeded");
+  await assert.rejects(sales.payments.cancelUnconfirmedCard(order.id), PaymentAlreadyFinalError);
+});
+
+test("a card payment the provider confirmed cannot be given up", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  await sales.payments.beginCard(order.id, "card-1");
+  await assert.rejects(sales.payments.cancelUnconfirmedCard(order.id), PaymentInProgressError);
+});
+
 test("waiting for a stalled dependency ends at the time limit", async () => {
   await assert.rejects(withTimeLimit(new Promise(() => undefined), 20, "too slow"), DependencyUnavailableError);
   assert.equal(await withTimeLimit(Promise.resolve("answer"), 20, "too slow"), "answer");

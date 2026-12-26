@@ -102,6 +102,11 @@ export function registerSalesRoutes(
     res.status(payment.status === "succeeded" ? 201 : 202).json({ data: { payment } });
   }));
 
+  router.post("/orders/:orderId/payments/card/cancel", ...(guards.cardPayment ?? []), asyncRoute(async (req, res) => {
+    if (!resolveEmployee(req)) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
+    res.json({ data: { payment: await sales.payments.cancelUnconfirmedCard(requiredParam(req, "orderId")) } });
+  }));
+
   router.get("/orders/:orderId/receipt", ...(guards.receiptRead ?? []), asyncRoute(async (req, res) => {
     res.json({ data: { receipt: await sales.receipts.getByOrderId(requiredParam(req, "orderId")) } });
   }));
