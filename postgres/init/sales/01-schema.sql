@@ -24,6 +24,8 @@ CREATE TABLE app.customerorder (
     completedat TIMESTAMPTZ,
     UNIQUE (employeeid, idempotencykey)
 );
+-- A cart becomes at most one order.
+CREATE UNIQUE INDEX customerorder_one_per_cart_uq ON app.customerorder (cartid);
 COMMENT ON COLUMN app.customerorder.employeeid IS 'Employees-owned ID; validated from trusted auth context, no cross-database FK.';
 COMMENT ON COLUMN app.customerorder.roleid IS 'Optional historical role ID snapshot; never used for authorization.';
 

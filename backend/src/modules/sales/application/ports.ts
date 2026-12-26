@@ -19,6 +19,8 @@ export interface CartRepository {
   create(cart: ShoppingCart): Promise<void>;
   findById(cartId: Id): Promise<ShoppingCart | null>;
   save(cart: ShoppingCart): Promise<void>;
+  /** Runs work while no other change to the same cart can run. Not reentrant. */
+  withLock<T>(cartId: Id, work: () => Promise<T>): Promise<T>;
 }
 
 export interface OrderRepository {

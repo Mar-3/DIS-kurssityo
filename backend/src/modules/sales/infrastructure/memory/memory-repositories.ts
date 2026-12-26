@@ -36,8 +36,29 @@ export class MemoryProductCatalogRepository implements ProductCatalogRepository 
   }
 }
 
+/** Runs work for the same key one at a time, in arrival order. */
+class KeyedLock {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  async run<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const result = (this.tails.get(key) ?? Promise.resolve()).then(work);
+    const tail = result.catch(() => undefined);
+    this.tails.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    }
+  }
+}
+
 export class MemoryCartRepository implements CartRepository {
   private readonly carts = new Map<Id, ShoppingCart>();
+  private readonly locks = new KeyedLock();
+
+  withLock<T>(cartId: Id, work: () => Promise<T>): Promise<T> {
+    return this.locks.run(cartId, work);
+  }
 
   async create(cart: ShoppingCart): Promise<void> {
     this.carts.set(cart.id, cloneCart(cart));
@@ -120,19 +141,12 @@ export class MemoryReceiptRepository implements ReceiptRepository {
 
 /** Runs one unit of work per order at a time. Volatile, and it cannot roll back like PostgreSQL. */
 export class MemorySaleTransaction implements SaleTransaction {
-  private readonly tails = new Map<Id, Promise<unknown>>();
+  private readonly locks = new KeyedLock();
 
   constructor(private readonly repositories: SaleRepositories) {}
 
-  async run<T>(orderId: Id, work: (repositories: SaleRepositories) => Promise<T>): Promise<T> {
-    const result = (this.tails.get(orderId) ?? Promise.resolve()).then(() => work(this.repositories));
-    const tail = result.catch(() => undefined);
-    this.tails.set(orderId, tail);
-    try {
-      return await result;
-    } finally {
-      if (this.tails.get(orderId) === tail) this.tails.delete(orderId);
-    }
+  run<T>(orderId: Id, work: (repositories: SaleRepositories) => Promise<T>): Promise<T> {
+    return this.locks.run(orderId, () => work(this.repositories));
   }
 }
 

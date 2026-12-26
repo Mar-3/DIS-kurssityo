@@ -45,6 +45,10 @@ export class CartService {
 
   async addItem(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     assertValidQuantity(quantity);
+    return this.carts.withLock(cartId, () => this.addItemLocked(cartId, ean, quantity));
+  }
+
+  private async addItemLocked(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     const product = await this.products.findByEan(ean);
     if (!product.active) throw new ProductInactiveError(ean);
@@ -72,6 +76,10 @@ export class CartService {
 
   async setQuantity(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     assertValidQuantity(quantity);
+    return this.carts.withLock(cartId, () => this.setQuantityLocked(cartId, ean, quantity));
+  }
+
+  private async setQuantityLocked(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     const index = cart.items.findIndex((item) => item.ean === ean);
     if (index < 0) throw new CartItemNotFoundError(ean);
@@ -87,6 +95,10 @@ export class CartService {
   }
 
   async removeItem(cartId: Id, ean: string): Promise<ShoppingCart> {
+    return this.carts.withLock(cartId, () => this.removeItemLocked(cartId, ean));
+  }
+
+  private async removeItemLocked(cartId: Id, ean: string): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     if (!cart.items.some((item) => item.ean === ean)) throw new CartItemNotFoundError(ean);
     const items = cart.items.filter((item) => item.ean !== ean);

@@ -34,7 +34,11 @@ export class CheckoutService {
     requireIdentifier(input.customerId, "customerId");
     requireIdentifier(input.employeeId, "employeeId");
     requireIdentifier(input.idempotencyKey, "idempotencyKey");
+    // Holding the cart until it is marked checked out keeps it to one order and stops late edits.
+    return this.carts.withLock(input.cartId, () => this.checkoutLocked(input));
+  }
 
+  private async checkoutLocked(input: CheckoutRequest): Promise<CustomerOrder> {
     const requestFingerprint = JSON.stringify({
       cartId: input.cartId,
       customerId: input.customerId,

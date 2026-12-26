@@ -32,8 +32,10 @@ export class PostgresOrderRepository implements OrderRepository {
         [order.id, order.cartId, order.customerId, order.employeeId, null,
          order.status, order.currency, order.subtotalMinor, order.totalMinor, order.idempotencyKey,
          order.requestFingerprint, order.createdAt, order.paidAt ?? null, order.completedAt ?? null],
-      ).catch(uniqueConflict({ customerorder_employeeid_idempotencykey_key:
-        "The idempotency key was already used for a different order." }));
+      ).catch(uniqueConflict({
+        customerorder_employeeid_idempotencykey_key: "The idempotency key was already used for a different order.",
+        customerorder_one_per_cart_uq: "An order was already created from this cart.",
+      }));
 
       if (!inserted.rowCount) return;
 
