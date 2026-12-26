@@ -2,32 +2,31 @@
 erDiagram
     customer {
         BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        VARCHAR_200 name "NOT NULL"
+        VARCHAR_200 name "NOT NULL; legacy customer master, not referenced by runtime orders"
         VARCHAR_254 email
         TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
     }
 
     customerorder {
-        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        VARCHAR_100 firstname "NOT NULL"
-        VARCHAR_100 lastname
-        BIGINT customerid FK "NOT NULL"
-        BIGINT handleremployeeid "NOT NULL; EMPLOYEES ID NO FK"
+        UUID id PK
+        UUID cartid "NOT NULL"
+        VARCHAR_200 customerid "NOT NULL; customer identifier snapshot, NO FK"
+        VARCHAR_80 employeeid "NOT NULL; EMPLOYEES ID NO FK"
         BIGINT roleid "OPTIONAL HISTORICAL SNAPSHOT"
         VARCHAR_24 status "NOT NULL DEFAULT pending_payment; CHECK pending_payment, paid, completed, cancelled, refund_pending, refunded"
         CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
         BIGINT subtotalminor "NOT NULL CHECK >= 0"
         BIGINT totalminor "NOT NULL CHECK >= 0"
-        VARCHAR_200 idempotencykey "NOT NULL; UNIQUE with handleremployeeid"
-        CHAR_64 requestfingerprint "NOT NULL"
+        VARCHAR_200 idempotencykey "NOT NULL; UNIQUE with employeeid"
+        TEXT requestfingerprint "NOT NULL"
         TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
         TIMESTAMPTZ paidat
         TIMESTAMPTZ completedat
     }
 
     orderitem {
-        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        BIGINT orderid FK "NOT NULL"
+        UUID id PK
+        UUID orderid FK "NOT NULL"
         BIGINT productid "NOT NULL; INVENTORY ID NO FK"
         VARCHAR_14 productean "NOT NULL"
         VARCHAR_200 productname "NOT NULL"
@@ -38,25 +37,27 @@ erDiagram
     }
 
     payment {
-        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        BIGINT orderid FK "NOT NULL"
+        UUID id PK
+        UUID orderid FK "NOT NULL"
         VARCHAR_16 method "NOT NULL CHECK cash or card"
         VARCHAR_20 status "NOT NULL CHECK pending, processing, succeeded, failed, cancelled, refunded"
         BIGINT amountminor "NOT NULL CHECK >= 0"
         CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
         VARCHAR_200 providerreference
         VARCHAR_200 providereventid UK
+        BIGINT amountreceivedminor
+        BIGINT changeminor
         VARCHAR_200 idempotencyscope "NOT NULL"
         VARCHAR_200 idempotencykey "NOT NULL; UNIQUE with idempotencyscope"
-        CHAR_64 requestfingerprint "NOT NULL"
+        TEXT requestfingerprint "NOT NULL"
         TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
         TIMESTAMPTZ updatedat "NOT NULL DEFAULT now()"
     }
 
     receipt {
-        BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        BIGINT orderid FK,UK "NOT NULL"
-        BIGINT paymentid FK "NOT NULL"
+        UUID id PK
+        UUID orderid FK,UK "NOT NULL"
+        UUID paymentid FK "NOT NULL"
         VARCHAR_80 receiptnumber UK "NOT NULL"
         CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
         BIGINT totalminor "NOT NULL CHECK >= 0"
@@ -65,8 +66,8 @@ erDiagram
     }
 
     salesoutbox {
-        UUID eventid PK
-        BIGINT orderid FK "NOT NULL"
+        VARCHAR_200 eventid PK
+        UUID orderid FK "NOT NULL"
         VARCHAR_100 eventtype "NOT NULL"
         INT schemaversion "NOT NULL CHECK > 0"
         JSONB payload "NOT NULL"
@@ -90,7 +91,6 @@ erDiagram
         TIMESTAMPTZ updatedat "NOT NULL"
     }
 
-    customer ||--o{ customerorder : "places"
     customerorder ||--o{ orderitem : "contains"
     customerorder ||--o{ payment : "has payments"
     customerorder ||--o| receipt : "produces"
