@@ -241,7 +241,7 @@ export default function CheckoutPage() {
           </Card>
 
           {order && !receipt && (
-            <Card title={`Payment · order ${order.id.slice(0, 8)}`} actions={<><StatusBadge status={order.status} /><button type="button" className="small danger" onClick={cancelOrder} disabled={busy || cardPending}>Cancel order</button></>}>
+            <Card title={`Payment · order ${order.id.slice(0, 8)}`} actions={<><StatusBadge status={order.status} /><button type="button" className="small danger" onClick={cancelOrder} disabled={busy || cardPending || cardUnclear}>Cancel order</button></>}>
               <div className="stack">
                 <div className="pay-methods">
                   <button type="button" aria-pressed={method === 'cash'} onClick={() => setMethod('cash')} disabled={cardPending || cardUnclear}>Cash</button>

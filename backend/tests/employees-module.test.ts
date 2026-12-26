@@ -254,8 +254,10 @@ test("giving up an unconfirmed card payment is recorded with the cashier's name,
     await post(`/carts/${cart.id}/items`, { ean: sampleProducts.find((product) => product.active)!.ean, quantity: 1 });
     const { data: { order } } = await (await post("/orders", { cartId: cart.id, customerId: "walk-in" })).json() as { data: { order: { id: string } } };
     assert.ok((await post(`/orders/${order.id}/payments/card`)).status >= 500);
+    assert.equal((await post(`/orders/${order.id}/cancel`)).status, 409, "the card may have been charged");
     assert.equal((await post(`/orders/${order.id}/payments/card/cancel`)).status, 200);
     assert.equal((await post(`/orders/${order.id}/payments/card/cancel`)).status, 200, "nothing left to cancel");
+    assert.equal((await post(`/orders/${order.id}/cancel`)).status, 200);
 
     const entries = (await employees.listRecent(10)).filter((entry) => entry.resourceType === "payment");
     assert.deepEqual(entries.map((entry) => [entry.action, entry.username]), [["CANCEL_UNCONFIRMED_CARD_PAYMENT", "cashier1"]]);
