@@ -14,19 +14,19 @@ test('fresh database initialization allocates only module-owned tables', () => {
   const inventory = read('postgres/init/inventory/01-schema.sql');
   const sales = read('postgres/init/sales/01-schema.sql');
 
-  assert.deepEqual(ownedTables(employees), ['role', 'employee', 'useraccount', 'rolepermissionlink', 'auditrecord']);
+  assert.deepEqual(ownedTables(employees), ['role', 'employee', 'useraccount', 'rolepermissionlink', 'auditrecord', 'session']);
   assert.deepEqual(ownedTables(inventory), [
     'product', 'location', 'productlocation', 'supplier', 'productsupplier', 'supplyorder', 'supplyorderproduct', 'deliveryreceipt',
-    'deliveryreceiptitem', 'stockmovement', 'processedsaleevent', 'catalogoutbox',
+    'deliveryreceiptitem', 'stockmovement', 'processedsaleevent', 'stockreservation', 'catalogoutbox',
   ]);
-  assert.deepEqual(ownedTables(sales), ['customer', 'customerorder', 'orderitem', 'payment', 'receipt', 'salesoutbox', 'product']);
+  assert.deepEqual(ownedTables(sales), ['customer', 'customerorder', 'cart', 'orderitem', 'payment', 'receipt', 'salesoutbox', 'product']);
 
   assert.deepEqual(references(employees).sort(), ['employee', 'employee', 'role', 'role'].sort());
   assert.deepEqual(references(inventory).sort(), [
-    'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product',
+    'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product', 'product',
     'supplier', 'supplier', 'supplier', 'supplyorder', 'supplyorder', 'supplyorderproduct',
   ].sort());
-  assert.deepEqual(references(sales).sort(), ['customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
+  assert.deepEqual(references(sales).sort(), ['customer', 'customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
   assert.match(sales, /employeeid VARCHAR\(80\) NOT NULL,\s*roleid BIGINT,/);
   assert.match(sales, /productid BIGINT NOT NULL,/);
   assert.match(sales, /GRANT SELECT ON app\.product TO sales_application/);
@@ -66,4 +66,17 @@ test('each primary has a streaming standby; Inventory and Sales are synchronous'
   assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 \(inventory_standby\)"/);
   assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 \(sales_standby\)"/);
   assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: ""/);
+});
+
+test('the API connects with limited logins, and Sales cannot write the replicated catalog', () => {
+  const compose = read('postgres/docker-compose.yml');
+  for (const module of ['employees', 'inventory', 'sales']) {
+    assert.ok(compose.includes(`${module.toUpperCase()}_DATABASE_URL: postgresql://${module}_application:`));
+    const role = read(`postgres/roles/${module}.sql`);
+    assert.doesNotMatch(role, /GRANT[^;]*\b(?:ALL|TRUNCATE)\b/);
+    // Every owned table is granted explicitly; a new table without privileges would break the API.
+    for (const table of ownedTables(read(`postgres/init/${module}/01-schema.sql`))) assert.match(role, new RegExp(`app\\.${table}\\b`));
+  }
+  assert.match(read('postgres/roles/login-role.sql'), /NOSUPERUSER/);
+  assert.doesNotMatch(read('postgres/roles/sales.sql'), /GRANT[^;]*(?:INSERT|UPDATE|DELETE)[^;]*app\.product\b/);
 });

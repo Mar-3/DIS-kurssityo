@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config/env.js";
 import { createApp } from "../src/app.js";
 import { createEmployeesRouter, resolveEmployeeAuthorization } from "../src/modules/employees/index.js";
 import { createInventoryModule } from "../src/modules/inventory/index.js";
-import { createSalesRouter } from "../src/modules/sales/index.js";
+import { createSalesRouter, type SalesModuleOptions } from "../src/modules/sales/index.js";
 import type { ModuleContext } from "../src/modules/module-context.js";
 import { requirePermissions, requireRoles } from "../src/http/middleware/authorize.js";
 import { authenticate } from "../src/http/middleware/authenticate.js";
@@ -19,7 +19,10 @@ import { MemoryProductCatalogRepository } from "../src/modules/sales/infrastruct
 import { InMemoryEmployeeRepository } from "../src/modules/employees/infrastructure/memory/employee.repository.js";
 import { ScryptPasswordHasher } from "../src/modules/employees/application/password-hasher.js";
 
-async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemoryEmployeeRepository) => Promise<void>) {
+async function withEmployeeApp(
+  run: (baseUrl: string, employeeRepository: InMemoryEmployeeRepository) => Promise<void>,
+  salesOptions: SalesModuleOptions = {},
+) {
   const previousDemoMode = process.env.EMPLOYEES_DEMO_MODE;
   process.env.EMPLOYEES_DEMO_MODE = "true";
   const config = loadConfig({ NODE_ENV: "development", SESSION_SECRET: "employee-test-secret" });
@@ -52,6 +55,7 @@ async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemo
   })));
   const salesCatalog = new MemoryProductCatalogRepository(sampleProducts);
   const inventory = createInventoryModule(context, {
+    auditRecorder: employeeRepository,
     repository: inventoryRepository,
     catalogPublisher: {
       async publish(event) {
@@ -72,7 +76,9 @@ async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemo
     inventory: inventory.router,
     sales: createSalesRouter(context, {
       productCatalog: salesCatalog,
+      auditRecorder: employeeRepository,
       inventorySalesPort: { publish: (event) => inventory.saleCompletedConsumer.consume(event).then(() => undefined) },
+      ...salesOptions,
     }),
   } }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -190,4 +196,70 @@ test("employee checkout and payment update inventory exactly once", async () => 
     const inventoryBody = await inventoryResponse.json() as { data: { items: Array<{ id: string; stockQuantity: number }> } };
     assert.equal(inventoryBody.data.items.find((product) => product.id === "product-1")?.stockQuantity, 98);
   });
+});
+
+test("the audit log shows who changed Inventory and who made each order and payment, once", async () => {
+  await withEmployeeApp(async (baseUrl) => {
+    const send = (cookie: string, path: string, body: unknown, key: string, method = "POST") => fetch(`${baseUrl}/api${path}`, {
+      method, headers: { "Content-Type": "application/json", Cookie: cookie, "Idempotency-Key": key }, body: JSON.stringify(body),
+    });
+    const product = sampleProducts.find((candidate) => candidate.active)!;
+    const warehouse = await login(baseUrl, "warehouse1");
+    assert.equal((await send(warehouse.cookie, `/inventory/products/${product.productId}/reorder-level`, { minimumQuantity: 5 }, "level", "PUT")).status, 200);
+
+    const cashier = await login(baseUrl, "cashier1");
+    const newOrder = async (key: string) => {
+      const { data: { cart } } = await (await send(cashier.cookie, "/sales/carts", {}, key)).json() as { data: { cart: { id: string } } };
+      await send(cashier.cookie, `/sales/carts/${cart.id}/items`, { ean: product.ean, quantity: 1 }, key);
+      const create = () => send(cashier.cookie, "/sales/orders", { cartId: cart.id, customerId: "walk-in" }, key);
+      const { data: { order } } = await (await create()).json() as { data: { order: { id: string } } };
+      assert.equal((await create()).status, 201, "the retry is accepted");
+      return order.id;
+    };
+    const cashOrder = await newOrder("one");
+    const cash = await send(cashier.cookie, `/sales/orders/${cashOrder}/payments/cash/confirm`, { amountReceivedMinor: 100_000 }, "cash");
+    assert.equal(cash.status, 201);
+    const refused = await send(cashier.cookie, `/sales/orders/${cashOrder}/payments/cash/confirm`, { amountReceivedMinor: 100_000 }, "again");
+    assert.equal(refused.status, 409);
+    const cardOrder = await newOrder("two");
+    const { data: { payment } } = await (await send(cashier.cookie, `/sales/orders/${cardOrder}/payments/card`, {}, "card")).json() as { data: { payment: { id: string } } };
+    assert.equal((await send(cashier.cookie, `/sales/dev/card-payments/${payment.id}/outcome`, { status: "failed" }, "outcome")).status, 200);
+    assert.equal((await send(cashier.cookie, `/sales/orders/${cardOrder}/cancel`, {}, "cancel")).status, 200);
+    assert.equal((await send(cashier.cookie, `/sales/orders/${cardOrder}/cancel`, {}, "cancel")).status, 200);
+
+    const admin = await login(baseUrl, "admin1");
+    const response = await fetch(`${baseUrl}/api/employees/audit-logs`, { headers: { Cookie: admin.cookie } });
+    const { data } = await response.json() as { data: Array<{ action: string; username: string; success: boolean; resource_id?: string }> };
+    const entries = data.filter((entry) => !entry.action.startsWith("LOGIN")).reverse();
+    assert.deepEqual(entries.map((entry) => [entry.action, entry.username, entry.success]), [
+      ["put reorder-level", "warehouse1", true],
+      ["CREATE_ORDER", "cashier1", true],
+      ["CONFIRM_CASH_PAYMENT", "cashier1", true],
+      ["CREATE_ORDER", "cashier1", true],
+      ["START_CARD_PAYMENT", "cashier1", true],
+      ["CARD_PAYMENT_FAILED", "cashier1", false],
+      ["CANCEL_ORDER", "cashier1", true],
+    ]);
+    assert.equal(entries[5]!.resource_id, payment.id);
+  });
+});
+
+test("giving up an unconfirmed card payment is recorded with the cashier's name, once", async () => {
+  await withEmployeeApp(async (baseUrl, employees) => {
+    const { cookie } = await login(baseUrl, "cashier1");
+    const post = (path: string, body: unknown = {}) => fetch(`${baseUrl}/api/sales${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie, "Idempotency-Key": "give-up" }, body: JSON.stringify(body),
+    });
+    const { data: { cart } } = await (await post("/carts")).json() as { data: { cart: { id: string } } };
+    await post(`/carts/${cart.id}/items`, { ean: sampleProducts.find((product) => product.active)!.ean, quantity: 1 });
+    const { data: { order } } = await (await post("/orders", { cartId: cart.id, customerId: "walk-in" })).json() as { data: { order: { id: string } } };
+    assert.ok((await post(`/orders/${order.id}/payments/card`)).status >= 500);
+    assert.equal((await post(`/orders/${order.id}/cancel`)).status, 409, "the card may have been charged");
+    assert.equal((await post(`/orders/${order.id}/payments/card/cancel`)).status, 200);
+    assert.equal((await post(`/orders/${order.id}/payments/card/cancel`)).status, 200, "nothing left to cancel");
+    assert.equal((await post(`/orders/${order.id}/cancel`)).status, 200);
+
+    const entries = (await employees.listRecent(10)).filter((entry) => entry.resourceType === "payment");
+    assert.deepEqual(entries.map((entry) => [entry.action, entry.username]), [["CANCEL_UNCONFIRMED_CARD_PAYMENT", "cashier1"]]);
+  }, { cardPaymentProvider: { async initiate() { throw new Error("terminal offline"); } } });
 });

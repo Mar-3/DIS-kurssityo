@@ -11,6 +11,7 @@ import { calculateCartTotal, calculateLineTotal } from "../domain/money.js";
 import type { CustomerOrder, Id, OrderItem } from "../domain/models.js";
 import type { CartRepository, Clock, IdGenerator, OrderRepository } from "./ports.js";
 import { ProductLookupService } from "./product-lookup.service.js";
+import { StockHold } from "./stock-hold.js";
 
 export interface CheckoutRequest {
   cartId: Id;
@@ -26,26 +27,39 @@ export class CheckoutService {
     private readonly products: ProductLookupService,
     private readonly ids: IdGenerator,
     private readonly clock: Clock,
+    private readonly stock: StockHold = new StockHold(),
   ) {}
 
   async checkout(input: CheckoutRequest): Promise<CustomerOrder> {
     requireIdentifier(input.customerId, "customerId");
     requireIdentifier(input.employeeId, "employeeId");
     requireIdentifier(input.idempotencyKey, "idempotencyKey");
-
     const requestFingerprint = JSON.stringify({
       cartId: input.cartId,
       customerId: input.customerId,
       employeeId: input.employeeId,
     });
-    const priorOrder = await this.orders.findByIdempotencyKey(input.employeeId, input.idempotencyKey);
-    if (priorOrder) {
-      if (priorOrder.requestFingerprint !== requestFingerprint) {
-        throw new IdempotencyConflictError(input.idempotencyKey);
-      }
-      return cloneOrder(priorOrder);
+    try {
+      // Holding the cart until it is marked checked out keeps it to one order and stops late edits.
+      return await this.carts.withLock(input.cartId, async () =>
+        (await this.findPrior(input, requestFingerprint)) ?? this.createOrder(input, requestFingerprint));
+    } catch (error) {
+      // The order may exist anyway: another API instance created it first, or its commit
+      // succeeded but the confirmation was lost. Answer with that order.
+      const created = await this.findPrior(input, requestFingerprint);
+      if (created) return created;
+      throw error;
     }
+  }
 
+  private async findPrior(input: CheckoutRequest, requestFingerprint: string): Promise<CustomerOrder | null> {
+    const prior = await this.orders.findByIdempotencyKey(input.employeeId, input.idempotencyKey);
+    if (!prior) return null;
+    if (prior.requestFingerprint !== requestFingerprint) throw new IdempotencyConflictError(input.idempotencyKey);
+    return cloneOrder(prior);
+  }
+
+  private async createOrder(input: CheckoutRequest, requestFingerprint: string): Promise<CustomerOrder> {
     const cart = await this.carts.findById(input.cartId);
     if (!cart) throw new CartNotFoundError(input.cartId);
     if (Date.parse(cart.expiresAt) <= this.clock.now().getTime()) {
@@ -54,11 +68,12 @@ export class CheckoutService {
     if (cart.status !== "open") throw new CartNotEditableError(input.cartId);
     if (cart.items.length === 0 || !cart.currency) throw new EmptyCartError(input.cartId);
 
-    // TODO: Add an Inventory availability/reservation port before payment; the replicated Sales catalog intentionally has no stock quantities.
+    // Together, so that an unreachable Inventory is waited for once and not once per item.
+    const currentProducts = await Promise.all(cart.items.map((item) => this.products.findCurrentByEan(item.ean)));
     const refreshed = [];
     const changes: Array<{ ean: string; previousMinor: number; currentMinor: number }> = [];
-    for (const item of cart.items) {
-      const current = await this.products.findByEan(item.ean);
+    for (const [index, item] of cart.items.entries()) {
+      const current = currentProducts[index]!;
       if (!current.active) throw new ProductInactiveError(item.ean);
       if (current.currency !== cart.currency) {
         throw new PriceChangedError([{ ean: item.ean, previousMinor: item.unitPriceMinor, currentMinor: current.unitPriceMinor }]);
@@ -104,7 +119,13 @@ export class CheckoutService {
       createdAt: now,
     };
 
-    await this.orders.create(order);
+    await this.stock.hold(orderId, items);
+    try {
+      await this.orders.create(order);
+    } catch (error) {
+      await this.stock.release(orderId);
+      throw error;
+    }
     await this.carts.save({ ...cart, status: "checked_out", updatedAt: now });
     return cloneOrder(order);
   }

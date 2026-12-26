@@ -10,15 +10,20 @@ import { createSalesModule } from "../src/modules/sales/composition.js";
 import {
   CartExpiredError,
   CartNotEditableError,
+  InsufficientStockError,
   OrderNotFoundError,
   OrderNotPayableError,
   PaymentAlreadyFinalError,
+  PaymentInProgressError,
   PriceChangedError,
   ProductInactiveError,
   SaleNotCompletedError,
 } from "../src/modules/sales/domain/errors.js";
 import type { Clock, IdGenerator } from "../src/modules/sales/application/ports.js";
 import type { Product as SalesProduct, SaleCompletedEvent } from "../src/modules/sales/domain/models.js";
+import { SalesOutboxDispatcher } from "../src/modules/sales/application/sales-outbox.dispatcher.js";
+import { withTimeLimit } from "../src/shared/time-limit.js";
+import { DependencyUnavailableError } from "../src/shared/errors/app-error.js";
 import { sampleProducts } from "../src/modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryCardPaymentProvider, MemoryProductCatalogRepository } from "../src/modules/sales/infrastructure/memory/memory-repositories.js";
 import { DefaultInventoryService } from "../src/modules/inventory/application/inventory.service.js";
@@ -314,9 +319,286 @@ test("a sale made while Inventory is down stays in the Sales outbox and is appli
   assert.equal((await inventoryRepository.findProductById("product-1"))?.stockQuantity, 8, "applied exactly once");
 });
 
-test("the cashier's payment succeeds even when Inventory is down", { todo: "Known gap: Sales sends the stock decrease inside the payment request (sale-completion.service.ts), so an Inventory outage makes the payment call fail. The design (section 3.1, 3.3) uses a background outbox worker instead." }, async () => {
+test("the cashier's payment succeeds even when Inventory is down", async () => {
   const sales = salesFixture({ inventory: { async publish() { throw new Error("Inventory database unavailable"); } } });
   const order = await sales.order([[COFFEE, 1]]);
   const { receipt } = await sales.payments.confirmCash(order.id, 1000, "cash");
   assert.equal(receipt.totalMinor, 649);
+});
+
+// ---------------------------------------------------------------- critical-issue regressions
+
+test("concurrent cash payments with different keys take the money once", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  const results = await Promise.allSettled([sales.payments.confirmCash(order.id, 1000, "a"), sales.payments.confirmCash(order.id, 2000, "b")]);
+  assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal((await sales.paymentRepository.findByOrderId(order.id)).length, 1);
+});
+
+test("while a card payment is open, cash and a second card are refused", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  const card = await sales.payments.beginCard(order.id, "card-1");
+  await assert.rejects(sales.payments.confirmCash(order.id, 1000, "cash"), PaymentInProgressError);
+  await assert.rejects(sales.payments.beginCard(order.id, "card-2"), PaymentInProgressError);
+  await sales.payments.applyCardOutcome(card.id, "succeeded");
+  assert.equal((await sales.paymentRepository.findByOrderId(order.id)).length, 1);
+});
+
+test("concurrent approve and decline leave payment and order consistent", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  const card = await sales.payments.beginCard(order.id, "card-1");
+  await Promise.allSettled([sales.payments.applyCardOutcome(card.id, "succeeded"), sales.payments.applyCardOutcome(card.id, "failed")]);
+  assert.equal((await sales.paymentRepository.findById(card.id))?.status, "succeeded");
+  assert.equal((await sales.checkout.get(order.id))?.status, "completed");
+});
+
+test("a card attempt survives a failed provider call and resumes with the same key", async () => {
+  let calls = 0;
+  const sales = createSalesModule({ cardPaymentProvider: { async initiate() {
+    if (++calls === 1) throw new Error("terminal timeout");
+    return { providerReference: "ref", status: "succeeded" as const };
+  } } });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  const order = await sales.checkout.checkout({ cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "o" });
+  await assert.rejects(sales.payments.beginCard(order.id, "card"), /terminal timeout/);
+  assert.equal((await sales.payments.beginCard(order.id, "card")).status, "succeeded");
+  assert.equal((await sales.paymentRepository.findByOrderId(order.id)).length, 1);
+  assert.equal((await sales.checkout.get(order.id))?.status, "completed");
+});
+
+test("the outbox dispatcher keeps retrying a sale until Inventory accepts it", async () => {
+  let up = false;
+  const applied: string[] = [];
+  const inventory = { async publish(event: SaleCompletedEvent) { if (!up) throw new Error("down"); applied.push(event.eventId); } };
+  const sales = salesFixture({ inventory });
+  const order = await sales.order([[COFFEE, 1]]);
+  await sales.payments.confirmCash(order.id, 1000, "cash");
+  let time = Date.now();
+  const dispatcher = new SalesOutboxDispatcher(sales.outboxRepository, inventory, { now: () => new Date(time) });
+  assert.equal((await dispatcher.dispatchBatch()).failed.length, 1);
+  up = true;
+  assert.equal((await dispatcher.dispatchBatch()).delivered, 0, "waits before retrying");
+  time += 5_000;
+  assert.equal((await dispatcher.dispatchBatch()).delivered, 1);
+  time += 3_600_000;
+  assert.equal((await dispatcher.dispatchBatch()).delivered, 0, "a delivered sale is not sent again");
+  assert.deepEqual(applied, [`sale-completed-${order.id}`]);
+});
+
+/** Two tills sharing one real in-memory Inventory with the given coffee stock. */
+async function reservationFixture(coffeeStock: number) {
+  const inventory = new InMemoryInventoryRepository();
+  const at = NOW.toISOString();
+  await inventory.createProduct({
+    id: "product-1", name: "Coffee", ean: COFFEE, active: true, pricing: calculatePricing(100, 649, "EUR", at),
+    stockQuantity: coffeeStock, reorderLevel: 0, locationIds: [], createdAt: at, updatedAt: at, version: 1,
+  });
+  const consumer = new SaleCompletedConsumer(inventory);
+  let time = NOW.getTime();
+  let up = true;
+  const publisher = {
+    async publish(event: SaleCompletedEvent) {
+      if (!up) throw new Error("Inventory database unavailable");
+      await consumer.consume(event);
+    },
+  };
+  const sales = createSalesModule({
+    clock: { now: () => new Date(time) },
+    inventorySalesPort: publisher,
+    stockReservations: {
+      async reserve(saleId, items) {
+        if (!up) throw new Error("Inventory database unavailable");
+        return inventory.reserveStock({ saleId, items, now: new Date(time).toISOString(), expiresAt: new Date(time + 60_000).toISOString() });
+      },
+      release: (saleId) => inventory.releaseStock(saleId),
+    },
+  });
+  return {
+    ...sales,
+    held: () => inventory.heldQuantity("product-1", new Date(time).toISOString()),
+    adjustStock: (delta: number) => new DefaultInventoryService(inventory).adjustStock({
+      productId: "product-1", delta, reason: "correction", employeeId: "4", idempotencyKey: `adjust-${time}-${delta}`,
+    }),
+    stock: async () => (await inventory.findProductById("product-1"))!.stockQuantity,
+    advanceTime(milliseconds: number) { time += milliseconds; },
+    setInventoryUp(value: boolean) { up = value; },
+    dispatcher: () => new SalesOutboxDispatcher(sales.outboxRepository, publisher, { now: () => new Date(time) }),
+    async cart(quantity: number) {
+      const cart = await sales.carts.create();
+      await sales.carts.addItem(cart.id, COFFEE, quantity);
+      return { cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: cart.id };
+    },
+  };
+}
+
+test("two tills cannot both check out the last item; the loser keeps an open cart", async () => {
+  const sales = await reservationFixture(1);
+  const requests = [await sales.cart(1), await sales.cart(1)];
+  const results = await Promise.allSettled(requests.map((request) => sales.checkout.checkout(request)));
+  assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+  const loser = results.findIndex((result) => result.status === "rejected");
+  assert.ok((results[loser] as PromiseRejectedResult).reason instanceof InsufficientStockError);
+  assert.equal((await sales.carts.get(requests[loser]!.cartId)).status, "open");
+  assert.equal(await sales.stock(), 1, "a reservation does not change the physical stock");
+});
+
+test("a paid order uses up its own reservation", async () => {
+  const sales = await reservationFixture(3);
+  const order = await sales.checkout.checkout(await sales.cart(2));
+  await sales.payments.confirmCash(order.id, 5000, "cash");
+  assert.equal(await sales.stock(), 1);
+  await sales.checkout.checkout(await sales.cart(1));
+  await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
+});
+
+test("an expired reservation frees the stock, and the late order cannot be paid for it", async () => {
+  const sales = await reservationFixture(1);
+  const late = await sales.checkout.checkout(await sales.cart(1));
+  sales.advanceTime(60_000);
+  const second = await sales.checkout.checkout(await sales.cart(1));
+  await assert.rejects(sales.payments.confirmCash(late.id, 5000, "late"), InsufficientStockError);
+  await assert.rejects(sales.payments.beginCard(late.id, "late-card"), InsufficientStockError);
+  assert.equal((await sales.paymentRepository.findByOrderId(late.id)).length, 0);
+  await sales.payments.confirmCash(second.id, 5000, "second");
+  assert.equal(await sales.stock(), 0);
+});
+
+test("an expired order can still be paid while the stock is there, and its retry replays", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  sales.advanceTime(60_000);
+  const paid = await sales.payments.confirmCash(order.id, 5000, "cash");
+  assert.deepEqual(await sales.payments.confirmCash(order.id, 5000, "cash"), paid);
+  assert.equal(await sales.stock(), 0);
+});
+
+test("a failed order save releases the reservation", async () => {
+  const sales = await reservationFixture(1);
+  const create = sales.orderRepository.create.bind(sales.orderRepository);
+  sales.orderRepository.create = async () => { throw new Error("Sales database unavailable"); };
+  const request = await sales.cart(1);
+  await assert.rejects(sales.checkout.checkout(request), /Sales database unavailable/);
+  sales.orderRepository.create = create;
+  await sales.checkout.checkout(await sales.cart(1));
+});
+
+test("checkout and payment continue without a reservation when Inventory is down", async () => {
+  const sales = await reservationFixture(1);
+  sales.setInventoryUp(false);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  assert.equal((await sales.payments.confirmCash(order.id, 5000, "cash")).payment.status, "succeeded");
+});
+
+test("a paid sale keeps its stock until Inventory has deducted it, even after its hold expired", async () => {
+  const sales = await reservationFixture(1);
+  const paid = await sales.checkout.checkout(await sales.cart(1));
+  sales.setInventoryUp(false);
+  await sales.payments.confirmCash(paid.id, 5000, "cash");
+  sales.advanceTime(3 * 60 * 60_000);
+  sales.setInventoryUp(true);
+  await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
+  assert.equal((await sales.dispatcher().dispatchBatch()).delivered, 1);
+  assert.equal(await sales.stock(), 0);
+});
+
+test("an order keeps its stock while its card payment is in progress, however long that takes", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  const payment = await sales.payments.beginCard(order.id, "card");
+  for (const status of ["pending", "processing"] as const) {
+    if (status === "processing") await sales.payments.applyCardOutcome(payment.id, status);
+    sales.advanceTime(3 * 60 * 60_000);
+    await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError, status);
+  }
+  await sales.payments.applyCardOutcome(payment.id, "succeeded");
+  assert.equal(await sales.stock(), 0);
+  assert.equal(await sales.held(), 0);
+});
+
+test("a card payment approved while a hold is being renewed does not lose its stock", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  const payment = await sales.payments.beginCard(order.id, "card");
+  sales.advanceTime(3 * 60 * 60_000);
+  const request = await sales.cart(1);
+  const list = sales.outboxRepository.listUndelivered.bind(sales.outboxRepository);
+  sales.outboxRepository.listUndelivered = async (limit) => {
+    const events = await list(limit);
+    // Approved right after this read, with Inventory unable to deduct it yet.
+    sales.setInventoryUp(false);
+    await sales.payments.applyCardOutcome(payment.id, "succeeded");
+    sales.setInventoryUp(true);
+    return events;
+  };
+  await assert.rejects(sales.checkout.checkout(request), InsufficientStockError);
+});
+
+for (const outcome of ["failed", "cancelled"] as const) {
+  test(`a ${outcome} card payment lets the hold run out`, async () => {
+    const sales = await reservationFixture(1);
+    const order = await sales.checkout.checkout(await sales.cart(1));
+    await sales.payments.applyCardOutcome((await sales.payments.beginCard(order.id, "card")).id, outcome);
+    await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
+    sales.advanceTime(60_000);
+    await sales.checkout.checkout(await sales.cart(1));
+  });
+}
+
+test("a stock correction is not blocked by holds, and the held quantity stays visible", async () => {
+  const sales = await reservationFixture(3);
+  await sales.checkout.checkout(await sales.cart(2));
+  assert.equal(await sales.held(), 2);
+  assert.equal((await sales.adjustStock(-2)).adjustment.quantityAfter, 1);
+  assert.equal(await sales.held(), 2);
+  sales.advanceTime(60_000);
+  assert.equal(await sales.held(), 0, "an expired hold does not count");
+});
+
+test("undelivered sales are retried at least once a minute", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  sales.setInventoryUp(false);
+  await sales.payments.confirmCash(order.id, 5000, "cash");
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    assert.equal((await sales.dispatcher().dispatchBatch()).failed.length, 1);
+    sales.advanceTime(60_000);
+  }
+});
+
+test("a card attempt the provider never confirmed can be cancelled and paid in cash", async () => {
+  const calls: Array<{ resolve(value: { providerReference: string; status: "pending" }): void; reject(error: Error): void }> = [];
+  const sales = createSalesModule({ cardPaymentProvider: { initiate: () => new Promise((resolve, reject) => { calls.push({ resolve, reject }); }) } });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  const order = await sales.checkout.checkout({ cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "o" });
+  assert.equal(await sales.payments.cancelUnconfirmedCard(order.id), null, "nothing to cancel yet");
+
+  const start = sales.payments.beginCard(order.id, "card-1");
+  const doubleClick = sales.payments.beginCard(order.id, "card-1");
+  while (!calls.length) await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(sales.payments.cancelUnconfirmedCard(order.id), PaymentInProgressError, "the provider may still charge the card");
+  calls[0]!.reject(new Error("terminal timeout"));
+  await assert.rejects(start, /terminal timeout/);
+  await assert.rejects(doubleClick, /terminal timeout/);
+  assert.equal(calls.length, 1, "a repeated click does not start a second charge");
+
+  assert.equal((await sales.payments.cancelUnconfirmedCard(order.id))?.status, "cancelled");
+  assert.equal((await sales.payments.confirmCash(order.id, 1000, "cash")).payment.status, "succeeded");
+  await assert.rejects(sales.payments.cancelUnconfirmedCard(order.id), PaymentAlreadyFinalError);
+});
+
+test("a card payment the provider confirmed cannot be given up", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  await sales.payments.beginCard(order.id, "card-1");
+  await assert.rejects(sales.payments.cancelUnconfirmedCard(order.id), PaymentInProgressError);
+});
+
+test("waiting for a stalled dependency ends at the time limit", async () => {
+  await assert.rejects(withTimeLimit(new Promise(() => undefined), 20, "too slow"), DependencyUnavailableError);
+  assert.equal(await withTimeLimit(Promise.resolve("answer"), 20, "too slow"), "answer");
 });

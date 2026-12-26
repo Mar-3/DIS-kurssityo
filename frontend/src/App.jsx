@@ -24,7 +24,7 @@ const pages = [
   { id: 'receiving', section: 'Inventory', label: 'Receive delivery', permission: 'inventory.receiving.process', component: ReceivingPage },
   { id: 'supply-orders', section: 'Inventory', label: 'Supply orders', permission: 'inventory.orders.manage', component: SupplyOrdersPage },
   { id: 'reorder', section: 'Inventory', label: 'Reorder list', permission: 'inventory.reorder.read', component: ReorderPage },
-  { id: 'suppliers', section: 'Inventory', label: 'Suppliers', permission: 'inventory.suppliers.manage', component: SuppliersPage },
+  { id: 'suppliers', section: 'Inventory', label: 'Suppliers', permission: 'inventory.suppliers.read', component: SuppliersPage },
   { id: 'locations', section: 'Inventory', label: 'Locations', permission: 'inventory.products.read', component: LocationsPage },
   { id: 'billing', section: 'Inventory', label: 'Receipts & billing', permission: 'inventory.receipts.read', component: BillingPage },
   { id: 'employees', section: 'Employees', label: 'Employees', permission: 'employees.accounts.manage', component: EmployeesPage },

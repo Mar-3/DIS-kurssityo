@@ -1,5 +1,5 @@
 import { ConflictError, NotFoundError, ValidationError } from "../../../../shared/errors/app-error.js";
-import type { InventoryRepository } from "../../application/ports.js";
+import type { InventoryRepository, StockReservationInput, StockShortage } from "../../application/ports.js";
 import type {
   DeliveryReceipt,
   ProductSupplier,
@@ -18,6 +18,7 @@ import type {
   UpdateProductInput,
   UpdateSupplierInput,
 } from "../../domain/models.js";
+import { assertDetailsUnchanged, assertPricingUnchanged } from "../../domain/edit-conflict.js";
 import { calculatePricing } from "../../domain/pricing.js";
 
 /** Volatile development adapter. Replace with an Inventory-owned PostgreSQL repository. */
@@ -32,6 +33,8 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   private readonly deliveriesByKey = new Map<string, DeliveryReceipt>();
   private readonly movementsByProduct = new Map<string, StockMovement[]>();
   private readonly salesEvents = new Map<string, { readonly fingerprint: string; readonly movements: readonly StockMovement[] }>();
+  private readonly appliedSales = new Set<string>();
+  private readonly reservations = new Map<string, { readonly quantities: ReadonlyMap<string, number>; readonly expiresAt: string }>();
 
   clear(): void {
     this.products.clear();
@@ -44,6 +47,8 @@ export class InMemoryInventoryRepository implements InventoryRepository {
     this.deliveriesByKey.clear();
     this.movementsByProduct.clear();
     this.salesEvents.clear();
+    this.appliedSales.clear();
+    this.reservations.clear();
   }
 
   async createProduct(product: Product): Promise<Product> {
@@ -82,6 +87,7 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   async updateProduct(id: string, input: UpdateProductInput, updatedAt: string): Promise<Product | null> {
     const current = this.products.get(id);
     if (!current) return null;
+    assertDetailsUnchanged(current, input.expected);
     if (input.ean && input.ean !== current.ean && [...this.products.values()].some((product) => product.id !== id && product.ean === input.ean)) {
       throw new ConflictError("A product with this EAN already exists.");
     }
@@ -100,6 +106,7 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   async updatePricing(id: string, pricing: UpdatePricingInput, updatedAt: string): Promise<Product | null> {
     const current = this.products.get(id);
     if (!current) return null;
+    assertPricingUnchanged(current.pricing, pricing.expected);
     const updated: Product = {
       ...current,
       pricing: calculatePricing(pricing.buyInPriceMinor, pricing.salePriceMinor, pricing.currency, updatedAt),
@@ -327,7 +334,7 @@ export class InMemoryInventoryRepository implements InventoryRepository {
   async cancelSupplyOrder(id: string, reason: string, updatedAt: string): Promise<SupplyOrder | null> {
     const current = this.supplyOrders.get(id);
     if (!current) return null;
-    if (current.status !== "draft" && current.status !== "submitted") {
+    if (current.status !== "draft" && current.status !== "submitted" && current.status !== "partially_received") {
       throw new ConflictError("This supply order can no longer be cancelled.");
     }
     const updated: SupplyOrder = {
@@ -362,7 +369,8 @@ export class InMemoryInventoryRepository implements InventoryRepository {
     const supplierId = input.supplierId ?? order?.supplierId;
     if (supplierId) {
       const supplier = this.suppliers.get(supplierId);
-      if (!supplier || !supplier.active) throw new NotFoundError("The active supplier was not found.");
+      // Goods already on order may still arrive after the supplier was deactivated.
+      if (!supplier || (!supplier.active && !order)) throw new NotFoundError("The active supplier was not found.");
     }
     if (supplierId && input.supplierDeliveryReference && [...this.deliveryReceipts.values()].some((receipt) =>
       receipt.supplierId === supplierId && receipt.supplierDeliveryReference === input.supplierDeliveryReference)) {
@@ -475,6 +483,31 @@ export class InMemoryInventoryRepository implements InventoryRepository {
     return [...(this.movementsByProduct.get(productId) ?? [])];
   }
 
+  async reserveStock(input: StockReservationInput): Promise<readonly StockShortage[]> {
+    if (this.appliedSales.has(input.saleId)) return [];
+    const quantities = new Map<string, number>();
+    for (const item of input.items) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
+    for (const [saleId, reservation] of this.reservations) if (reservation.expiresAt <= input.now) this.reservations.delete(saleId);
+    const shortages: StockShortage[] = [];
+    for (const [productId, quantity] of quantities) {
+      let available = this.products.get(productId)?.stockQuantity ?? 0;
+      for (const [saleId, reservation] of this.reservations) if (saleId !== input.saleId) available -= reservation.quantities.get(productId) ?? 0;
+      if (available < quantity) shortages.push({ productId, available: Math.max(0, available) });
+    }
+    if (!shortages.length) this.reservations.set(input.saleId, { quantities, expiresAt: input.expiresAt });
+    return shortages;
+  }
+
+  async releaseStock(saleId: string): Promise<void> {
+    this.reservations.delete(saleId);
+  }
+
+  async heldQuantity(productId: string, now: string): Promise<number> {
+    let held = 0;
+    for (const { quantities, expiresAt } of this.reservations.values()) if (expiresAt > now) held += quantities.get(productId) ?? 0;
+    return held;
+  }
+
   async applySaleCompleted(input: {
     readonly eventId: string;
     readonly saleId: string;
@@ -518,6 +551,8 @@ export class InMemoryInventoryRepository implements InventoryRepository {
       movements.push(movement);
     }
     this.salesEvents.set(input.eventId, { fingerprint, movements });
+    this.appliedSales.add(input.saleId);
+    this.reservations.delete(input.saleId);
     return { replayed: false, movements };
   }
 

@@ -73,6 +73,10 @@ export class DefaultInventoryService implements InventoryService {
     return product;
   }
 
+  getHeldQuantity(productId: string): Promise<number> {
+    return this.repository.heldQuantity(productId, this.now().toISOString());
+  }
+
   listProducts(filters: {
     readonly query?: string;
     readonly active?: boolean;
@@ -347,7 +351,8 @@ export class DefaultInventoryService implements InventoryService {
       }
       assertValidEan(item.ean);
       const product = await this.getProductByEan(item.ean);
-      if (!product.active) throw new ConflictError("Inactive products cannot be received into stock.");
+      // Goods already on order may still arrive after the product was deactivated.
+      if (!product.active && !input.supplyOrderId) throw new ConflictError("Inactive products cannot be received into stock.");
       return {
         productId: product.id,
         ean: product.ean,
@@ -385,9 +390,12 @@ export class DefaultInventoryService implements InventoryService {
     readonly since?: string;
     readonly until?: string;
   } = {}): Promise<readonly WarehouseReceiptSummary[]> {
-    const receipts = await this.repository.listDeliveryReceipts();
-    const supplierReceipts = await Promise.all(receipts.map(async (receipt) => {
-      const supplier = receipt.supplierId ? await this.repository.findSupplierById(receipt.supplierId) : null;
+    const [receipts, suppliers] = filters.type === "customer_purchase"
+      ? [[], []]
+      : await Promise.all([this.repository.listDeliveryReceipts(), this.repository.listSuppliers()]);
+    const suppliersById = new Map(suppliers.map((supplier) => [supplier.id, supplier]));
+    const supplierReceipts = receipts.map((receipt) => {
+      const supplier = receipt.supplierId ? suppliersById.get(receipt.supplierId) : undefined;
       const currency = receipt.items[0]?.currency;
       const totalMinor = currency && receipt.items.every((item) => item.currency === currency)
         ? receipt.items.reduce((total, item) => total + item.buyInPriceMinorSnapshot * item.quantity, 0)
@@ -408,7 +416,7 @@ export class DefaultInventoryService implements InventoryService {
         ...(currency ? { currency } : {}),
         ...(totalMinor !== undefined ? { totalMinor } : {}),
       };
-    }));
+    });
     let customerReceipts: readonly WarehouseReceiptSummary[] = [];
     if (filters.type !== "supplier_purchase") {
       try {
@@ -417,7 +425,7 @@ export class DefaultInventoryService implements InventoryService {
         throw new DependencyUnavailableError("Customer purchase receipts are temporarily unavailable.");
       }
     }
-    const allReceipts = filters.type === "customer_purchase" ? [...customerReceipts] : [...supplierReceipts, ...customerReceipts];
+    const allReceipts = [...supplierReceipts, ...customerReceipts];
     return allReceipts
       .filter((receipt) => (!filters.since || receipt.occurredAt >= filters.since)
         && (!filters.until || receipt.occurredAt <= filters.until))

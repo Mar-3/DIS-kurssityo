@@ -45,6 +45,10 @@ export class CartService {
 
   async addItem(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     assertValidQuantity(quantity);
+    return this.carts.withLock(cartId, () => this.addItemLocked(cartId, ean, quantity));
+  }
+
+  private async addItemLocked(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     const product = await this.products.findByEan(ean);
     if (!product.active) throw new ProductInactiveError(ean);
@@ -72,6 +76,10 @@ export class CartService {
 
   async setQuantity(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     assertValidQuantity(quantity);
+    return this.carts.withLock(cartId, () => this.setQuantityLocked(cartId, ean, quantity));
+  }
+
+  private async setQuantityLocked(cartId: Id, ean: string, quantity: number): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     const index = cart.items.findIndex((item) => item.ean === ean);
     if (index < 0) throw new CartItemNotFoundError(ean);
@@ -87,10 +95,40 @@ export class CartService {
   }
 
   async removeItem(cartId: Id, ean: string): Promise<ShoppingCart> {
+    return this.carts.withLock(cartId, () => this.removeItemLocked(cartId, ean));
+  }
+
+  private async removeItemLocked(cartId: Id, ean: string): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     if (!cart.items.some((item) => item.ean === ean)) throw new CartItemNotFoundError(ean);
     const items = cart.items.filter((item) => item.ean !== ean);
     const currency = items.length === 0 ? null : cart.currency;
+    return this.saveItems(cart, items, currency);
+  }
+
+  /** Moves every line to its current price, after checkout reported PRICE_CHANGED and the cashier accepted it. */
+  async refreshPrices(cartId: Id): Promise<ShoppingCart> {
+    return this.carts.withLock(cartId, () => this.refreshPricesLocked(cartId));
+  }
+
+  private async refreshPricesLocked(cartId: Id): Promise<ShoppingCart> {
+    const cart = await this.loadOpen(cartId);
+    const items: CartItem[] = [];
+    let currency: string | null = null;
+    // The same source checkout confirms prices against, so the refreshed cart is accepted there.
+    const products = await Promise.all(cart.items.map((item) => this.products.findCurrentByEan(item.ean)));
+    for (const [index, item] of cart.items.entries()) {
+      const product = products[index]!;
+      if (!product.active) throw new ProductInactiveError(item.ean);
+      if (currency !== null && currency !== product.currency) throw new CurrencyMismatchError(currency, product.currency);
+      currency = product.currency;
+      items.push({
+        ...item,
+        productName: product.name,
+        unitPriceMinor: product.unitPriceMinor,
+        lineTotalMinor: calculateLineTotal(item.quantity, product.unitPriceMinor),
+      });
+    }
     return this.saveItems(cart, items, currency);
   }
 

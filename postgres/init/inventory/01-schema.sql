@@ -98,6 +98,8 @@ CREATE TABLE app.deliveryreceipt (
     note VARCHAR(1000),
     CHECK (supplierid IS NOT NULL OR supplyorderid IS NOT NULL)
 );
+CREATE UNIQUE INDEX deliveryreceipt_supplier_reference_uq
+    ON app.deliveryreceipt (supplierid, supplierdeliveryreference) WHERE supplierdeliveryreference IS NOT NULL;
 
 CREATE TABLE app.deliveryreceiptitem (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -136,6 +138,17 @@ CREATE TABLE app.processedsaleevent (
     appliedat TIMESTAMPTZ NOT NULL DEFAULT now(),
     result JSONB NOT NULL DEFAULT '{}'::jsonb
 );
+
+-- Stock held for unpaid Sales orders. stockquantity stays the physical count; expired rows no longer count.
+CREATE TABLE app.stockreservation (
+    saleid VARCHAR(200) NOT NULL,
+    productid BIGINT NOT NULL REFERENCES app.product(id) ON DELETE RESTRICT,
+    quantity BIGINT NOT NULL CHECK (quantity > 0),
+    expiresat TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (saleid, productid)
+);
+CREATE INDEX stockreservation_product_idx ON app.stockreservation (productid, expiresat);
+CREATE INDEX processedsaleevent_sale_idx ON app.processedsaleevent (saleid);
 
 CREATE TABLE app.catalogoutbox (
     eventid UUID PRIMARY KEY,

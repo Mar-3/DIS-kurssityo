@@ -17,12 +17,13 @@ export default function AuditLogPage() {
         {rows.length === 0 ? <Empty>{log.loading ? 'Loading…' : 'No audit events.'}</Empty> : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Time</th><th>Action</th><th>User</th><th>Result</th></tr></thead>
+              <thead><tr><th>Time</th><th>Action</th><th>User</th><th>Resource</th><th>Result</th></tr></thead>
               <tbody>{rows.map((entry, index) => (
                 <tr key={`${entry.created_at}-${index}`}>
                   <td className="nowrap">{dateTime(entry.created_at)}</td>
                   <td className="mono">{entry.action}</td>
                   <td>{entry.username ?? entry.actor_user_id ?? '—'}</td>
+                  <td>{entry.resource_type ? `${entry.resource_type} ${entry.resource_id}` : '—'}</td>
                   <td>{entry.success ? <Badge tone="success">Success</Badge> : <Badge tone="danger">Failed</Badge>}</td>
                 </tr>
               ))}</tbody>

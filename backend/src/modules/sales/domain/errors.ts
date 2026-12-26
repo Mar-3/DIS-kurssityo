@@ -12,12 +12,15 @@ export type SalesErrorCode =
   | "TOTAL_OVERFLOW"
   | "EMPTY_CART"
   | "PRICE_CHANGED"
+  | "INSUFFICIENT_STOCK"
   | "ORDER_NOT_FOUND"
   | "ORDER_NOT_PAYABLE"
+  | "ORDER_NOT_CANCELLABLE"
   | "IDEMPOTENCY_CONFLICT"
   | "INSUFFICIENT_CASH"
   | "PAYMENT_NOT_FOUND"
   | "PAYMENT_ALREADY_FINAL"
+  | "PAYMENT_IN_PROGRESS"
   | "RECEIPT_NOT_FOUND"
   | "SALE_NOT_COMPLETED"
   | "PAYMENT_PROVIDER_UNAVAILABLE";
@@ -117,6 +120,13 @@ export class PriceChangedError extends SalesError {
   }
 }
 
+export class InsufficientStockError extends SalesError {
+  constructor(shortages: Array<{ productName: string; available: number }>) {
+    const list = shortages.map(({ productName, available }) => `${productName} (${available} available)`).join(", ");
+    super("INSUFFICIENT_STOCK", `Not enough stock for: ${list}.`, { shortages });
+  }
+}
+
 export class OrderNotFoundError extends SalesError {
   constructor(orderId: string) {
     super("ORDER_NOT_FOUND", `Order '${orderId}' was not found.`, { orderId });
@@ -126,6 +136,12 @@ export class OrderNotFoundError extends SalesError {
 export class OrderNotPayableError extends SalesError {
   constructor(orderId: string) {
     super("ORDER_NOT_PAYABLE", `Order '${orderId}' is not awaiting payment.`, { orderId });
+  }
+}
+
+export class OrderNotCancellableError extends SalesError {
+  constructor(orderId: string) {
+    super("ORDER_NOT_CANCELLABLE", `Order '${orderId}' is already paid and cannot be cancelled.`, { orderId });
   }
 }
 
@@ -153,6 +169,12 @@ export class PaymentNotFoundError extends SalesError {
 export class PaymentAlreadyFinalError extends SalesError {
   constructor(orderId: string) {
     super("PAYMENT_ALREADY_FINAL", `Order '${orderId}' already has a successful payment.`, { orderId });
+  }
+}
+
+export class PaymentInProgressError extends SalesError {
+  constructor(orderId: string) {
+    super("PAYMENT_IN_PROGRESS", `Order '${orderId}' has a card payment in progress. Finish or cancel it first.`, { orderId });
   }
 }
 

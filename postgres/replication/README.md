@@ -26,7 +26,7 @@ docker compose ps        # six PostgreSQL services should become healthy
 docker compose ps -a     # sales-catalog-replication-setup should exit successfully
 ```
 
-Compose runs `sales-catalog-replication-setup` after Inventory and Sales are healthy. It creates the logical subscription once and takes the initial catalog snapshot. To retry a failed setup, inspect the service logs and run `docker compose run --rm sales-catalog-replication-setup` after correcting the cause.
+Compose runs `sales-catalog-replication-setup` after Inventory and Sales are healthy. It creates the logical subscription once and waits until the initial catalog snapshot is copied, so the API does not start with a partial catalog. To retry a failed setup, inspect the service logs and run `docker compose run --rm sales-catalog-replication-setup` after correcting the cause.
 
 Initialization scripts run only on an empty data volume. A primary volume created before this setup has no replication role, slot or publication, and its standby will keep retrying `pg_basebackup`. Recreate the volumes or apply the matching migration and replication setup by hand. Existing Sales volumes also need the Sales runtime schema update before running the new API; retain a verified backup and reconcile existing records first.
 
@@ -38,12 +38,12 @@ docker exec database2 psql -U un2 -d db2 -c "SELECT application_name, state, syn
 # On a standby: should print t, then streaming
 docker exec database2_standby psql -U un2 -d db2 -Atc "SELECT pg_is_in_recovery()" -c "SELECT status FROM pg_stat_wal_receiver"
 # Catalog subscription in Sales
-docker exec database3 psql -U un3 -d db3 -c "SELECT subname, subenabled FROM pg_subscription"
+docker exec database3 psql -U un3 -d db3 -c "SELECT subname, subenabled FROM pg_subscription" -c "SELECT pid, last_msg_receipt_time FROM pg_stat_subscription"
 ```
 
 ## Sync standby failure (Inventory, Sales)
 
-A sync primary waits until its standby has flushed each commit. If the standby is down, commits block. The administrator switches the primary to async until the standby recovers:
+A sync primary waits until its standby has flushed each commit. If the standby is down, commits block. PostgreSQL's `statement_timeout` does not end this wait, so the API stops waiting after 12 seconds, answers `503`, and cancels the waiting backend to free its locks and connection. The change then stays on the primary without a standby copy, and a retry with the same idempotency key finds it. Reads keep working, but every write is slow and reported as failed until the administrator switches the primary to async until the standby recovers:
 
 ```sh
 docker exec database3 psql -U un3 -d db3 -c "ALTER SYSTEM SET synchronous_standby_names = ''" -c "SELECT pg_reload_conf()"
@@ -64,7 +64,7 @@ The promoted standby has a copy of the old primary's `synchronous_standby_names`
 Two limits of this setup:
 
 - **Employees (async):** changes committed just before the failure may be missing on the standby. Check the latest account and role changes after promotion and apply any that are missing.
-- **Catalog subscription:** the logical replication slot `sales_product_catalog_sub` lives on the Inventory primary and is not copied to the standby. After an Inventory failover, recreate the subscription in Sales against the new primary, comparing the catalogs first or using `copy_data = true` on an empty catalog. Checkout keeps working on the existing Sales catalog in the meantime.
+- **Catalog subscription:** the logical replication slot `sales_product_catalog_sub` lives on the Inventory primary and is not copied to the standby. After an Inventory failover, recreate the subscription in Sales against the new primary, comparing the catalogs first or using `copy_data = true` on an empty catalog. Checkout keeps working in the meantime: it confirms each price with Inventory, and refuses products whose price differs from the Sales catalog. `GET /api/health` reports `catalogReplication: failing` until the subscription works again. Only while Inventory itself is unreachable does checkout rely on the Sales catalog alone.
 
 ## Security notes
 

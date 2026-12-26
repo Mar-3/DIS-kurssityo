@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ConflictError, NotFoundError, ValidationError } from "../../../../shared/errors/app-error.js";
 import { pgConstraint, pgErrorCode, type PostgresDatabase, type SqlClient } from "../../../../shared/database/postgres.js";
-import type { InventoryRepository } from "../../application/ports.js";
+import type { InventoryRepository, StockReservationInput, StockShortage } from "../../application/ports.js";
 import { toCatalogProductChangedEvent } from "../../contracts/events.js";
 import type {
   DeliveryReceipt,
@@ -23,6 +23,7 @@ import type {
   UpdateProductInput,
   UpdateSupplierInput,
 } from "../../domain/models.js";
+import { assertDetailsUnchanged, assertPricingUnchanged } from "../../domain/edit-conflict.js";
 import { calculatePricing } from "../../domain/pricing.js";
 
 type Row = Record<string, unknown>;
@@ -117,6 +118,12 @@ export class PostgresInventoryRepository implements InventoryRepository {
     const key = dbId(id);
     if (!key) return null;
     return this.db.transaction(async (client) => {
+      if (input.expected) {
+        await lockProducts(client, [key]);
+        const current = await findProduct(client, key);
+        if (!current) return null;
+        assertDetailsUnchanged(current, input.expected);
+      }
       const result = await client.query(
         `UPDATE app.product SET name = COALESCE($2, name), ean = COALESCE($3, ean), active = COALESCE($4, active),
                 updatedat = $5, version = version + 1
@@ -134,6 +141,12 @@ export class PostgresInventoryRepository implements InventoryRepository {
     const key = dbId(id);
     if (!key) return null;
     return this.db.transaction(async (client) => {
+      if (pricing.expected) {
+        await lockProducts(client, [key]);
+        const current = await findProduct(client, key);
+        if (!current) return null;
+        assertPricingUnchanged(current.pricing, pricing.expected);
+      }
       const result = await client.query(
         `UPDATE app.product SET buyinpriceminor = $2, salepriceminor = $3, currency = $4, pricingupdatedat = $5,
                 updatedat = $5, version = version + 1
@@ -366,6 +379,10 @@ export class PostgresInventoryRepository implements InventoryRepository {
       if (!supplier || !(await client.query("SELECT 1 FROM app.supplier WHERE id = $1 AND active", [supplier])).rowCount) {
         throw new NotFoundError("The active supplier was not found.");
       }
+      // The line inserts below lock their product rows in the order entered. Taking the same locks
+      // here in ascending ID order keeps them from deadlocking with sales and deliveries.
+      await client.query("SELECT id FROM app.product WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE",
+        [order.items.map((item) => dbId(item.productId)).filter((id) => id !== null)]);
       for (const item of order.items) {
         const product = dbId(item.productId);
         const found = product
@@ -440,7 +457,7 @@ export class PostgresInventoryRepository implements InventoryRepository {
       const current = await client.query("SELECT status, note FROM app.supplyorder WHERE id = $1 FOR UPDATE", [key]);
       const row = current.rows[0];
       if (!row) return null;
-      if (row.status !== "draft" && row.status !== "submitted") throw new ConflictError("This supply order can no longer be cancelled.");
+      if (row.status !== "draft" && row.status !== "submitted" && row.status !== "partially_received") throw new ConflictError("This supply order can no longer be cancelled.");
       const note = row.note ? `${row.note}\nCancellation: ${reason}` : `Cancellation: ${reason}`;
       await client.query(
         "UPDATE app.supplyorder SET status = 'cancelled', cancelledat = $2, updatedat = $2, note = $3, version = version + 1 WHERE id = $1",
@@ -456,12 +473,16 @@ export class PostgresInventoryRepository implements InventoryRepository {
     try {
       return await this.db.transaction((client) => this.receiveDeliveryInTransaction(client, input));
     } catch (error) {
-      // A concurrent request with the same key committed first: answer as a replay.
-      if (pgErrorCode(error) === "23505" && pgConstraint(error) === "deliveryreceipt_idempotencykey_key") {
-        const prior = await this.findDeliveryReceiptByIdempotencyKey(input.idempotencyKey);
-        if (prior && prior.payloadFingerprint === input.payloadFingerprint) return { receipt: prior, replayed: true };
-        throw new ConflictError("The idempotency key was already used for a different delivery receipt.");
-      }
+      const constraint = pgErrorCode(error) === "23505" ? pgConstraint(error) : undefined;
+      const duplicateKey = constraint === "deliveryreceipt_idempotencykey_key";
+      const duplicateReference = constraint === "deliveryreceipt_supplier_reference_uq";
+      if (!duplicateKey && !duplicateReference && !(error instanceof ConflictError)) throw error;
+      // A concurrent request with the same key may have committed first, which can also surface as a
+      // duplicate delivery reference or a supply order that is no longer open: answer as a replay.
+      const prior = await this.findDeliveryReceiptByIdempotencyKey(input.idempotencyKey);
+      if (prior && prior.payloadFingerprint === input.payloadFingerprint) return { receipt: prior, replayed: true };
+      if (duplicateKey) throw new ConflictError("The idempotency key was already used for a different delivery receipt.");
+      if (duplicateReference) throw new ConflictError("A receipt already exists for this supplier delivery reference.");
       throw error;
     }
   }
@@ -492,7 +513,8 @@ export class PostgresInventoryRepository implements InventoryRepository {
     const supplierId = input.supplierId ?? order?.supplierId;
     if (supplierId) {
       const supplier = dbId(supplierId);
-      if (!supplier || !(await client.query("SELECT 1 FROM app.supplier WHERE id = $1 AND active", [supplier])).rowCount) {
+      // Goods already on order may still arrive after the supplier was deactivated.
+      if (!supplier || !(await client.query("SELECT 1 FROM app.supplier WHERE id = $1 AND (active OR $2)", [supplier, order !== null])).rowCount) {
         throw new NotFoundError("The active supplier was not found.");
       }
       if (input.supplierDeliveryReference) {
@@ -590,6 +612,57 @@ export class PostgresInventoryRepository implements InventoryRepository {
 
   // ------------------------------------------------------------- sale events
 
+  async reserveStock(input: StockReservationInput): Promise<readonly StockShortage[]> {
+    const quantities = new Map<string, number>();
+    for (const item of input.items) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
+    return this.db.transaction(async (client) => {
+      // The product locks make reservations and sales of the same product take turns.
+      const products = await lockProducts(client, [...quantities.keys()].filter((id) => dbId(id)));
+      const applied = await client.query("SELECT 1 FROM app.processedsaleevent WHERE saleid = $1 LIMIT 1", [input.saleId]);
+      if (applied.rowCount) return [];
+
+      const productIds = [...products.keys()];
+      const held = await client.query(
+        `SELECT productid, sum(quantity) AS quantity FROM app.stockreservation
+          WHERE productid = ANY($1::bigint[]) AND saleid <> $2 AND expiresat > $3 GROUP BY productid`,
+        [productIds, input.saleId, input.now],
+      );
+      const heldByOthers = new Map(held.rows.map((row: Row) => [String(row.productid), Number(row.quantity)]));
+      const shortages: StockShortage[] = [];
+      for (const [productId, quantity] of quantities) {
+        const available = Math.max(0, Number(products.get(productId)?.stockquantity ?? 0) - (heldByOthers.get(productId) ?? 0));
+        if (available < quantity) shortages.push({ productId, available });
+      }
+      if (shortages.length) return shortages;
+
+      await client.query(
+        "DELETE FROM app.stockreservation WHERE saleid = $1 OR (productid = ANY($2::bigint[]) AND expiresat <= $3)",
+        [input.saleId, productIds, input.now],
+      );
+      for (const [productId, quantity] of quantities) {
+        await client.query(
+          "INSERT INTO app.stockreservation (saleid, productid, quantity, expiresat) VALUES ($1, $2, $3, $4)",
+          [input.saleId, productId, quantity, input.expiresAt],
+        );
+      }
+      return [];
+    });
+  }
+
+  async releaseStock(saleId: string): Promise<void> {
+    await this.db.transaction((client) => client.query("DELETE FROM app.stockreservation WHERE saleid = $1", [saleId]));
+  }
+
+  async heldQuantity(productId: string, now: string): Promise<number> {
+    const key = dbId(productId);
+    if (!key) return 0;
+    const result = await this.db.query(
+      "SELECT coalesce(sum(quantity), 0) AS held FROM app.stockreservation WHERE productid = $1 AND expiresat > $2",
+      [key, now],
+    );
+    return Number(result.rows[0]!.held);
+  }
+
   async applySaleCompleted(input: {
     readonly eventId: string;
     readonly saleId: string;
@@ -636,6 +709,7 @@ export class PostgresInventoryRepository implements InventoryRepository {
         );
         movements.push(mapMovement(movement.rows[0]!));
       }
+      await client.query("DELETE FROM app.stockreservation WHERE saleid = $1", [input.saleId]);
       await client.query("UPDATE app.processedsaleevent SET result = $2 WHERE eventid = $1", [input.eventId, JSON.stringify({ movementIds: movements.map((m) => m.id) })]);
       return { replayed: false, movements };
     });

@@ -15,7 +15,9 @@
 
 SELECT format(
     'CREATE SUBSCRIPTION sales_product_catalog_sub CONNECTION %L PUBLICATION inventory_sales_catalog_pub WITH (copy_data = %s, create_slot = true, enabled = true)',
-    format('host=inventory port=5432 dbname=%L user=%L password=%L sslmode=disable', :'inventory_db', :'catalog_user', :'catalog_password'),
+    -- A connection string escapes ' and \ with a backslash, unlike an SQL literal.
+    (SELECT 'host=inventory port=5432 sslmode=disable ' || string_agg(format('%s=''%s''', key, regexp_replace(value, '([''\\])', '\\\1', 'g')), ' ')
+       FROM (VALUES ('dbname', :'inventory_db'), ('user', :'catalog_user'), ('password', :'catalog_password')) AS setting(key, value)),
     CASE WHEN lower(:'copy_data') = 'true' THEN 'true' ELSE 'false' END
 )
 WHERE NOT EXISTS (
@@ -29,4 +31,25 @@ BEGIN
     END IF;
 END
 $$;
-\echo 'Sales product catalog subscription is enabled.'
+
+-- "Enabled" only means the copy may start. Wait until the first copy has finished ('r' = ready).
+DO $$
+DECLARE
+    deadline TIMESTAMPTZ := clock_timestamp() + interval '2 minutes';
+BEGIN
+    LOOP
+        EXIT WHEN EXISTS (
+            SELECT 1 FROM pg_subscription_rel r JOIN pg_subscription s ON s.oid = r.srsubid
+            WHERE s.subname = 'sales_product_catalog_sub'
+        ) AND NOT EXISTS (
+            SELECT 1 FROM pg_subscription_rel r JOIN pg_subscription s ON s.oid = r.srsubid
+            WHERE s.subname = 'sales_product_catalog_sub' AND r.srsubstate <> 'r'
+        );
+        IF clock_timestamp() > deadline THEN
+            RAISE EXCEPTION 'The first copy of the product catalog did not finish within 2 minutes; see the Sales and Inventory database logs.';
+        END IF;
+        PERFORM pg_sleep(0.5);
+    END LOOP;
+END
+$$;
+\echo 'Sales product catalog is copied and replicating.'

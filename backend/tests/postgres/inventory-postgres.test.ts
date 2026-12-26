@@ -32,7 +32,7 @@ before(() => {
 
 beforeEach(async () => {
   if (!url) return;
-  await db.query(`TRUNCATE app.catalogoutbox, app.processedsaleevent, app.stockmovement, app.deliveryreceiptitem, app.deliveryreceipt,
+  await db.query(`TRUNCATE app.catalogoutbox, app.processedsaleevent, app.stockreservation, app.stockmovement, app.deliveryreceiptitem, app.deliveryreceipt,
     app.supplyorderproduct, app.supplyorder, app.productsupplier, app.supplier, app.productlocation, app.location, app.product RESTART IDENTITY`);
 });
 
@@ -76,7 +76,7 @@ test("catalog outbox dispatch claims each event once, retries failures, and mark
   const pending = await db.query("SELECT status, attempts, lasterrorcode, availableat > now() AS later FROM app.catalogoutbox");
   assert.deepEqual(pending.rows[0], { status: "pending", attempts: 1, lasterrorcode: "Error", later: true });
 
-  await db.query("UPDATE app.catalogoutbox SET availableat = now()");
+  await db.query("UPDATE app.catalogoutbox SET availableat = now() - interval '1 second'");
   fail = false;
   const [first, second] = await Promise.all([dispatcher.dispatchBatch(), dispatcher.dispatchBatch()]);
   assert.equal(first.published + second.published, 1, "two workers must not both publish the event");
@@ -197,4 +197,97 @@ test("concurrent checkouts cannot oversell, duplicates apply once, and opposite 
   })));
   assert.equal(await stock(milk.id), 80);
   assert.equal(await stock(bread.id), 79);
+});
+
+test("concurrent reservations never exceed the stock and do not deadlock", { skip }, async () => {
+  const coffee = await createProduct();
+  const bread = await createProduct("5901234123457", "Bread");
+  for (const product of [coffee, bread]) {
+    await service.adjustStock({ productId: product.id, delta: 5, reason: "manual_adjustment", employeeId: EMPLOYEE, idempotencyKey: `stock-${product.id}` });
+  }
+  const now = "2026-01-02T03:00:00.000Z";
+  const expiresAt = "2026-01-02T03:30:00.000Z";
+  const lines = [{ productId: coffee.id, quantity: 1 }, { productId: bread.id, quantity: 1 }];
+  const results = await Promise.all(Array.from({ length: 12 }, (_, index) =>
+    repository.reserveStock({ saleId: `r-${index}`, items: index % 2 ? lines : [...lines].reverse(), now, expiresAt })));
+  assert.equal(results.filter((shortages) => shortages.length === 0).length, 5);
+  assert.equal(await stock(coffee.id), 5);
+
+  const winner = results.findIndex((shortages) => shortages.length === 0);
+  assert.deepEqual(await repository.reserveStock({ saleId: `r-${winner}`, items: lines, now, expiresAt }), [], "an order can renew its own hold");
+  assert.deepEqual(await repository.reserveStock({ saleId: "late", items: [lines[0]!], now, expiresAt }), [{ productId: coffee.id, available: 0 }]);
+  await repository.releaseStock(`r-${winner}`);
+  assert.deepEqual(await repository.reserveStock({ saleId: "late", items: [lines[0]!], now, expiresAt }), []);
+});
+
+test("a completed sale ends its reservation for good, and expired reservations stop counting", { skip }, async () => {
+  const coffee = await createProduct();
+  await service.adjustStock({ productId: coffee.id, delta: 3, reason: "manual_adjustment", employeeId: EMPLOYEE, idempotencyKey: "stock" });
+  const hold = (saleId: string, quantity: number, now: string) => repository.reserveStock({
+    saleId, items: [{ productId: coffee.id, quantity }], now, expiresAt: new Date(Date.parse(now) + 60_000).toISOString(),
+  });
+  const start = "2026-01-02T03:00:00.000Z";
+  assert.deepEqual(await hold("paid", 1, start), []);
+  await repository.applySaleCompleted({ eventId: "e-paid", saleId: "paid", occurredAt: start, items: [{ productId: coffee.id, quantity: 1 }] });
+  assert.deepEqual(await hold("paid", 1, start), [], "a late renewal of an applied sale holds nothing");
+  assert.equal((await db.query("SELECT 1 FROM app.stockreservation")).rowCount, 0);
+  assert.deepEqual(await hold("abandoned", 2, start), []);
+  assert.deepEqual(await hold("next", 2, start), [{ productId: coffee.id, available: 0 }]);
+  assert.equal(await repository.heldQuantity(coffee.id, start), 2);
+  assert.equal(await repository.heldQuantity(coffee.id, "2026-01-02T03:01:00.000Z"), 0);
+  assert.equal(await repository.heldQuantity("not-a-number", start), 0);
+  assert.deepEqual(await hold("next", 2, "2026-01-02T03:01:00.000Z"), []);
+});
+
+test("simultaneous requests cannot receive the same delivery twice", { skip }, async () => {
+  const product = await createProduct();
+  const supplier = await service.createSupplier({ name: "Roastery" });
+  const delivery = { supplierId: supplier.id, supplierDeliveryReference: "NOTE-1", items: [{ ean: product.ean, quantity: 4 }], receivedByEmployeeId: EMPLOYEE };
+  const results = await Promise.allSettled(Array.from({ length: 8 }, (_, index) => service.receiveDelivery({ ...delivery, idempotencyKey: `note-${index}` })));
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.ok(results.every((result) => result.status === "fulfilled" || result.reason instanceof ConflictError));
+  assert.equal(await stock(product.id), 4);
+});
+
+test("simultaneous retries of one delivery all get the original receipt", { skip }, async () => {
+  const product = await createProduct();
+  const supplier = await service.createSupplier({ name: "Roastery" });
+  await service.assignProductSupplier(product.id, supplier.id);
+  for (let round = 0; round < 10; round += 1) {
+    const order = await service.createSupplyOrder({ supplierId: supplier.id, items: [{ productId: product.id, orderedQuantity: 1 }], createdByEmployeeId: EMPLOYEE });
+    await service.submitSupplyOrder(order.id);
+    const delivery = { supplyOrderId: order.id, supplierDeliveryReference: `R-${round}`, idempotencyKey: `retry-${round}`, items: [{ ean: product.ean, quantity: 1 }], receivedByEmployeeId: EMPLOYEE };
+    const results = await Promise.all(Array.from({ length: 6 }, () => service.receiveDelivery(delivery)));
+    assert.equal(results.filter((result) => !result.replayed).length, 1);
+    assert.equal(new Set(results.map((result) => result.receipt.id)).size, 1);
+  }
+  assert.equal(await stock(product.id), 10);
+});
+
+test("creating supply orders does not deadlock with sales of the same products", { skip }, async () => {
+  const supplier = await service.createSupplier({ name: "Roastery" });
+  const products = [await createProduct(), await createProduct("5901234123457", "Bread"), await createProduct("96385074", "Oat milk")];
+  for (const [index, product] of products.entries()) {
+    await service.assignProductSupplier(product.id, supplier.id);
+    await service.adjustStock({ productId: product.id, delta: 1000, reason: "correction", employeeId: EMPLOYEE, idempotencyKey: `s-${index}` });
+  }
+  const deadlocks = async () => Number((await db.query("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")).rows[0]!.deadlocks);
+  const before = await deadlocks();
+  const items = [...products].reverse().map((product) => ({ productId: product.id, orderedQuantity: 1 }));
+  const occurredAt = new Date().toISOString();
+  await Promise.all(Array.from({ length: 200 }, (_, index) => index % 2
+    ? service.createSupplyOrder({ supplierId: supplier.id, items, createdByEmployeeId: EMPLOYEE })
+    : repository.applySaleCompleted({ eventId: `d-${index}`, saleId: `d-${index}`, occurredAt, items: products.map((product) => ({ productId: product.id, quantity: 1 })) })));
+  await db.query("SELECT pg_stat_force_next_flush()");
+  assert.equal(await deadlocks(), before);
+  const orders = await service.listSupplyOrders({});
+  assert.deepEqual(orders[0]!.items.map((item) => item.productId), items.map((item) => item.productId), "lines keep the order entered");
+});
+
+test("simultaneous edits of the same product values: only one wins", { skip }, async () => {
+  const product = await createProduct();
+  const expected = { name: product.name, ean: product.ean, active: true };
+  const results = await Promise.allSettled(["A", "B", "C", "D"].map((name) => service.updateProduct(product.id, { name, expected })));
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.ok(results.every((result) => result.status === "fulfilled" || result.reason instanceof ConflictError));
 });

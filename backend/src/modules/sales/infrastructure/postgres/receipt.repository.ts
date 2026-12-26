@@ -1,18 +1,20 @@
-import { pgConstraint, pgErrorCode, type PostgresDatabase } from "../../../../shared/database/postgres.js";
+import { pgConstraint, pgErrorCode, type SqlExecutor } from "../../../../shared/database/postgres.js";
 import { ConflictError, NotFoundError } from "../../../../shared/errors/app-error.js";
 import type { ReceiptRepository } from "../../application/ports.js";
 import type { Receipt } from "../../domain/models.js";
+import { isUuid } from "./uuid.js";
 
 type Row = Record<string, unknown>;
 
 const RECEIPT_COLUMNS = `
-  r.id, r.orderid, r.paymentid, r.receiptnumber, r.currency, r.totalminor, r.issuedat, r.snapshot`;
+  r.id, r.orderid, r.paymentid, r.receiptnumber, r.currency, r.totalminor, r.issuedat, r.snapshot,
+  (SELECT jsonb_object_agg(i.productean, i.productid::text) FROM app.orderitem i WHERE i.orderid = r.orderid) AS productids`;
 
 /**
  * Sales-owned PostgreSQL adapter for receipts.
  */
 export class PostgresReceiptRepository implements ReceiptRepository {
-  constructor(private readonly db: PostgresDatabase) {}
+  constructor(private readonly db: SqlExecutor) {}
 
   async create(receipt: Receipt): Promise<void> {
     await this.db.query(`INSERT INTO app.receipt (id, orderid, paymentid, receiptnumber, currency,
@@ -25,6 +27,7 @@ export class PostgresReceiptRepository implements ReceiptRepository {
   }
 
   async findByOrderId(orderId: string): Promise<Receipt | null> {
+    if (!isUuid(orderId)) return null;
     const result = await this.db.query(
       `SELECT ${RECEIPT_COLUMNS} FROM app.receipt r WHERE r.orderid = $1`,
       [orderId],
@@ -49,6 +52,8 @@ function pgToIso(value: unknown): string | undefined {
 function mapReceipt(row: Row): Receipt {
   const snapshot = row.snapshot as Receipt | string;
   const parsed = typeof snapshot === "string" ? JSON.parse(snapshot) : snapshot;
+  // Snapshots written before items carried a product ID get it from the order lines.
+  const productIds = (row.productids ?? {}) as Record<string, string>;
   return {
     id: String(row.id),
     orderId: String(row.orderid),
@@ -60,7 +65,9 @@ function mapReceipt(row: Row): Receipt {
     customerId: parsed.customerId ? String(parsed.customerId) : String(row.orderid),
     employeeId: parsed.employeeId ? String(parsed.employeeId) : "",
     paymentMethod: parsed.paymentMethod ?? "cash",
-    items: Array.isArray(parsed.items) ? parsed.items : [],
+    items: Array.isArray(parsed.items)
+      ? parsed.items.map((item: Receipt["items"][number]) => ({ ...item, productId: item.productId ?? productIds[item.productEan] ?? "" }))
+      : [],
   };
 }
 

@@ -6,8 +6,11 @@ import { employeePermissions } from "./permissions.js";
 import { getCookieToken } from "../../http/sessions/cookies.js";
 import { inventoryPermissions } from "../inventory/inventory-permissions.js";
 import { salesPermissions } from "../sales/permissions.js";
+import { LoginLimiter } from "./application/login-limiter.js";
+import { NotFoundError, ValidationError } from "../../shared/errors/app-error.js";
+import { reviewAccountChange } from "./application/account-rules.js";
 import { EmployeeConflictError } from "./application/ports.js";
-import type { EmployeeRepository, EmployeesModuleDependencies } from "./application/ports.js";
+import type { EmployeeRepository, EmployeeSummary, EmployeesModuleDependencies } from "./application/ports.js";
 
 const roleLabels: Record<EmployeeRole, string> = {
   database_administrator: "Database Administrator",
@@ -16,8 +19,28 @@ const roleLabels: Record<EmployeeRole, string> = {
   warehouse_employee: "Warehouse employee",
   cashier: "Cashier",
 };
-// TODO(E-04/E-11/E-13): Move role grants to an Employees-owned permission catalog and decide Customer Support access (currently none).
+// TODO(E-04/E-11/E-13): Move role grants to an Employees-owned permission catalog.
 const roleByLabel = Object.fromEntries(Object.entries(roleLabels).map(([role, label]) => [label, role])) as Record<string, EmployeeRole>;
+
+/** Read-only: support looks up orders, receipts and products for customers but changes nothing. */
+const customerSupportPermissions = [
+  salesPermissions.productRead,
+  salesPermissions.orderRead,
+  salesPermissions.receiptRead,
+  inventoryPermissions.productsRead,
+  inventoryPermissions.suppliersRead,
+];
+
+/** Managers maintain products and prices. Supplier data is read-only for them; stock and ordering stay with the warehouse. */
+const salesManagerPermissions = [
+  ...Object.values(salesPermissions),
+  employeePermissions.employeeRead,
+  employeePermissions.employeeManage,
+  inventoryPermissions.productsRead,
+  inventoryPermissions.productsManage,
+  inventoryPermissions.pricesManage,
+  inventoryPermissions.suppliersRead,
+];
 
 export async function resolveEmployeeAuthorization(userId: string, repository: EmployeeRepository): Promise<UserAuthorization | null> {
   const employee = await repository.findAuthorizationByUserId(userId);
@@ -25,16 +48,18 @@ export async function resolveEmployeeAuthorization(userId: string, repository: E
   const permissions = employee.role === "database_administrator"
     ? [...Object.values(employeePermissions), ...Object.values(inventoryPermissions), ...Object.values(salesPermissions)]
     : employee.role === "sales_manager"
-      ? [...Object.values(salesPermissions), employeePermissions.employeeRead, employeePermissions.employeeManage]
+      ? salesManagerPermissions
       : employee.role === "warehouse_employee"
         ? Object.values(inventoryPermissions)
         : employee.role === "cashier"
           ? Object.values(salesPermissions)
-          : [];
+          : employee.role === "customer_support"
+            ? customerSupportPermissions
+            : [];
   return { userId: employee.userId, employeeId: String(employee.employeeId), roles: [employee.role], permissions };
 }
 
-function employeeRow(employee: Awaited<ReturnType<EmployeeRepository["listEmployees"]>>[number]) {
+function employeeRow(employee: EmployeeSummary) {
   return {
     employee_id: employee.employeeId,
     first_name: employee.firstName,
@@ -50,6 +75,7 @@ function employeeRow(employee: Awaited<ReturnType<EmployeeRepository["listEmploy
 export function createEmployeesRouter(context: ModuleContext, dependencies: EmployeesModuleDependencies): Router {
   const router = Router();
   const demoEnabled = context.config.environment === "development" && process.env.EMPLOYEES_DEMO_MODE === "true";
+  const loginLimiter = new LoginLimiter();
   const manageEmployees = [context.authenticate, context.requirePermissions([employeePermissions.employeeManage])];
 
   router.post("/login", async (request, response, next) => {
@@ -62,21 +88,33 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
       response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Username and password are required." } });
       return;
     }
+    const waitSeconds = loginLimiter.begin(body.username);
+    if (waitSeconds > 0) {
+      context.logger.security({ username: body.username.slice(0, 200) }, "Sign-in refused after too many failed attempts");
+      const minutes = Math.ceil(waitSeconds / 60);
+      response.setHeader("Retry-After", String(waitSeconds));
+      response.status(429).json({ error: { code: "TOO_MANY_ATTEMPTS", message: `Too many failed sign-in attempts. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.` } });
+      return;
+    }
+    let checked = false;
     try {
       const employee = await dependencies.employees.findLoginByUsername(body.username);
       const valid = employee !== null
         && employee.accountActive
         && employee.employeeActive
         && await dependencies.passwords.verify(body.password, employee.passwordHash);
+      checked = true;
       if (!valid || !employee) {
         await dependencies.audit.append({ action: "LOGIN_FAILED", username: body.username, success: false, occurredAt: new Date().toISOString() });
         response.status(401).json({ error: { code: "INVALID_CREDENTIALS", message: "Invalid username or password." } });
         return;
       }
+      loginLimiter.succeeded(body.username);
       await establishVerifiedSession(employee.userId, getCookieToken(request, context.config.session.cookieName) ?? undefined, response, context.config, context.sessions);
       await dependencies.audit.append({ action: "LOGIN_SUCCESS", username: employee.username, actorUserId: employee.userId, success: true, occurredAt: new Date().toISOString() });
       response.json({ data: { user: { userId: employee.userId, employeeId: employee.employeeId, username: employee.username, role: roleLabels[employee.role] } } });
     } catch (error) {
+      if (!checked) loginLimiter.undo(body.username);
       next(error);
     }
   });
@@ -123,7 +161,6 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
     }
   });
 
-  // TODO(E-07/E-09/E-11/E-15): Add authorized employee/account status changes and role assignment routes.
   router.post("/employees", ...manageEmployees, async (request, response, next) => {
     const body = request.body as Record<string, unknown>;
     const { firstName, lastName, email, username, password } = body;
@@ -133,6 +170,11 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
       || typeof password !== "string" || password.length < 8
       || typeof role !== "string" || !allowedRoles.includes(role as EmployeeRole)) {
       response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Valid employee details are required." } });
+      return;
+    }
+    // Otherwise anyone who manages employees could give themselves full access.
+    if (role === "database_administrator" && !request.auth?.roles.includes("database_administrator")) {
+      response.status(403).json({ error: { code: "FORBIDDEN", message: "Only a database administrator can create an administrator account." } });
       return;
     }
     try {
@@ -160,6 +202,30 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
     }
   });
 
+  router.patch("/employees/:employeeId", ...manageEmployees, async (request, response, next) => {
+    try {
+      const actor = request.auth!;
+      const body = (request.body ?? {}) as Record<string, unknown>;
+      const role = typeof body.role === "string" ? roleByLabel[body.role] ?? body.role : body.role;
+      if (role !== undefined && !Object.hasOwn(roleLabels, String(role))) throw new ValidationError([{ field: "role", issue: "Must be an existing role." }]);
+      if (body.active !== undefined && typeof body.active !== "boolean") throw new ValidationError([{ field: "active", issue: "Must be true or false." }]);
+      if (role === undefined && body.active === undefined) throw new ValidationError([{ issue: "Give a role or an active status to change." }]);
+      const change = {
+        ...(role === undefined ? {} : { role: role as EmployeeRole }),
+        ...(body.active === undefined ? {} : { active: body.active }),
+      };
+      const id = String(request.params.employeeId);
+      const employee = /^\d{1,15}$/.test(id)
+        ? await dependencies.employees.updateAccount(Number(id), change, (target, otherActiveAdministrators) =>
+          reviewAccountChange(actor, request.requestId, change, target, otherActiveAdministrators))
+        : null;
+      if (!employee) throw new NotFoundError("Employee not found.");
+      response.json({ data: { employee: employeeRow(employee) } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // TODO(E-18/E-22): Add bounded audit filters/pagination and enforce durable append-only audit storage.
   router.get("/audit-logs", context.authenticate, context.requirePermissions([employeePermissions.auditRead]), async (_request, response, next) => {
     try {
@@ -169,6 +235,8 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
         username: event.username,
         actor_user_id: event.actorUserId,
         success: event.success,
+        resource_type: event.resourceType,
+        resource_id: event.resourceId,
         created_at: event.occurredAt,
       })) });
     } catch (error) {
@@ -180,6 +248,7 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
 
 export { EmployeeConflictError };
 export type {
+  AuditLogEntry,
   CreatedEmployee,
   EmployeeAuditEvent,
   EmployeeAuditRepository,

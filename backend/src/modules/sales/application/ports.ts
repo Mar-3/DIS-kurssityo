@@ -19,6 +19,8 @@ export interface CartRepository {
   create(cart: ShoppingCart): Promise<void>;
   findById(cartId: Id): Promise<ShoppingCart | null>;
   save(cart: ShoppingCart): Promise<void>;
+  /** Runs work while no other change to the same cart can run. Not reentrant. */
+  withLock<T>(cartId: Id, work: () => Promise<T>): Promise<T>;
 }
 
 export interface OrderRepository {
@@ -26,6 +28,10 @@ export interface OrderRepository {
   save(order: CustomerOrder): Promise<void>;
   findById(orderId: Id): Promise<CustomerOrder | null>;
   findByIdempotencyKey(scope: string, key: string): Promise<CustomerOrder | null>;
+  /** IDs of orders still awaiting payment, oldest first. May leave out orders with a payment in progress. */
+  findUnpaidCreatedBefore(cutoff: string, limit: number): Promise<readonly Id[]>;
+  /** Unpaid orders with a card payment still in progress that contain any of the products, oldest first, with all their lines. */
+  findAwaitingCard(productIds: readonly Id[], limit: number): Promise<ReadonlyArray<{ orderId: Id; items: ReadonlyArray<{ productId: Id; quantity: number }> }>>;
 }
 
 export interface PaymentRepository {
@@ -45,7 +51,29 @@ export interface ReceiptRepository {
 
 export interface OutboxRepository {
   append(event: SaleCompletedEvent): Promise<void>;
-  // Durable adapters will expose claim/retry/acknowledgement operations here.
+  /** Leases undelivered events that are due, so two workers never take the same one. */
+  claimDue(now: string, limit: number): Promise<readonly ClaimedSaleEvent[]>;
+  /** Sales Inventory has not confirmed yet, oldest first, whether or not a retry is due. */
+  listUndelivered(limit: number): Promise<readonly SaleCompletedEvent[]>;
+  markDelivered(eventId: string): Promise<void>;
+  recordFailure(eventId: string, errorCode: string, nextAttemptAt: string): Promise<void>;
+}
+
+export interface ClaimedSaleEvent {
+  readonly event: SaleCompletedEvent;
+  readonly attempts: number;
+}
+
+export interface SaleRepositories {
+  readonly orders: OrderRepository;
+  readonly payments: PaymentRepository;
+  readonly receipts: ReceiptRepository;
+  readonly outbox: OutboxRepository;
+}
+
+/** Runs work as one unit while holding a lock on the order, so its payments are handled one at a time. */
+export interface SaleTransaction {
+  run<T>(orderId: Id, work: (repositories: SaleRepositories) => Promise<T>): Promise<T>;
 }
 
 export interface CardPaymentProvider {
@@ -59,6 +87,13 @@ export interface CardPaymentProvider {
 
 export interface InventorySalesPort {
   publish(event: SaleCompletedEvent): Promise<void>;
+}
+
+/** Holds Inventory stock for unpaid orders. Methods reject when Inventory cannot answer. */
+export interface StockReservationPort {
+  /** Holds every line or none, renewing an earlier hold of the same order. Returns what is short; empty means held. */
+  reserve(orderId: Id, lines: ReadonlyArray<{ productId: Id; quantity: number }>): Promise<ReadonlyArray<{ productId: Id; available: number }>>;
+  release(orderId: Id): Promise<void>;
 }
 
 export interface IdGenerator {

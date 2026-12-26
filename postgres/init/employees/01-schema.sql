@@ -49,3 +49,13 @@ CREATE TABLE app.auditrecord (
 
 CREATE INDEX auditrecord_occurredat_idx ON app.auditrecord (occurredat DESC);
 CREATE INDEX auditrecord_actor_occurredat_idx ON app.auditrecord (actoremployeeid, occurredat DESC);
+
+-- Sign-in sessions. Expired rows are removed at the next sign-in.
+CREATE TABLE app.session (
+    sessionkey VARCHAR(64) PRIMARY KEY,
+    userid VARCHAR(80) NOT NULL,
+    createdat TIMESTAMPTZ NOT NULL,
+    expiresat TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX session_expiresat_idx ON app.session (expiresat);
+COMMENT ON COLUMN app.session.sessionkey IS 'HMAC of the cookie token. The token itself is never stored.';

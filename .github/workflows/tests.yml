@@ -36,6 +36,60 @@ jobs:
       - name: Run tests
         run: npm test
 
+  postgres:
+    name: PostgreSQL tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_PASSWORD: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci
+      EMPLOYEES_TEST_DATABASE_URL: postgresql://postgres:ci@localhost:5432/employees_test
+      INVENTORY_TEST_DATABASE_URL: postgresql://postgres:ci@localhost:5432/inventory_test
+      SALES_TEST_DATABASE_URL: postgresql://postgres:ci@localhost:5432/sales_test
+      # The setup tests create and drop their own databases on this server.
+      SETUP_TEST_DATABASE_URL: postgresql://postgres:ci@localhost:5432/postgres
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Create test databases
+        env:
+          INVENTORY_CATALOG_REPLICATION_USER: catalog_replicator
+          INVENTORY_CATALOG_REPLICATION_PASSWORD: ci
+        run: |
+          for module in employees inventory sales; do
+            psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE ${module}_test"
+            psql -X -q -v ON_ERROR_STOP=1 -d "${module}_test" -f "postgres/init/${module}/01-schema.sql"
+          done
+
+      - name: Install dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Run PostgreSQL tests
+        working-directory: backend
+        run: npm run test:postgres
+
   frontend:
     name: Frontend build
     runs-on: ubuntu-latest

@@ -12,7 +12,7 @@ This document records the Sales database mapping decisions. The runtime adapter 
 - Store order-item name, EAN, quantity, unit price, and line total as immutable sale-time snapshots. Do not rely on a foreign key to the replicated catalog for historical orders.
 - Customer and employee IDs are references owned by separate modules/databases. Store their identifiers on the order/receipt without cross-database foreign keys. Do not duplicate employee account or customer profile data.
 - PostgreSQL `jsonb` is used only for the already-structured receipt payload and outbox payload, where exact event/receipt snapshots are useful. Relational columns remain the source of order/payment state.
-- Carts remain process-local/in-memory initially. Persisting carts is optional and is not required for durable orders.
+- Carts are stored in `app.cart` and removed a day after they expire. A lease on the row (`locktoken`, `lockeduntil`) keeps API instances from changing the same cart at once. Cart writes do not wait for the synchronous standby.
 
 ## Tables and constraints
 

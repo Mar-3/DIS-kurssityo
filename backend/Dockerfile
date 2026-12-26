@@ -11,7 +11,7 @@ RUN npm run build
 FROM node:22-bookworm-slim AS runtime
 
 WORKDIR /app
-# Production startup stays disabled until sessions are stored persistently (see README).
+# Production startup is disabled in main.ts until the project decides to enable it (see README).
 ENV NODE_ENV=development
 ENV HOST=0.0.0.0
 ENV PORT=3001

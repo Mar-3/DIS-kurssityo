@@ -127,7 +127,9 @@ function CreateProductDrawer({ onClose, onCreated }) {
 
 function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
   const product = useLoader(() => api(`/inventory/products/${productId}`).then((data) => data.product), [productId]);
-  const movements = useLoader(() => api(`/inventory/products/${productId}/stock-movements`).then((data) => data.items), [productId]);
+  const canStock = hasPermission(user, 'inventory.stock.read');
+  const movements = useLoader(() => (canStock ? api(`/inventory/products/${productId}/stock-movements`).then((data) => data.items) : Promise.resolve([])), [productId]);
+  const stock = useLoader(() => (canStock ? api(`/inventory/products/${productId}/stock`) : Promise.resolve(null)), [productId]);
   const productSuppliers = useLoader(() => api(`/inventory/products/${productId}/suppliers`).then((data) => data.items), [productId]);
   const canSuppliers = hasPermission(user, 'inventory.suppliers.manage');
   const allSuppliers = useLoader(() => (canSuppliers ? api('/inventory/suppliers').then((data) => data.items) : Promise.resolve([])));
@@ -136,7 +138,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
   const p = product.data;
 
   async function refresh() {
-    await Promise.all([product.reload(), movements.reload(), productSuppliers.reload()]);
+    await Promise.all([product.reload(), movements.reload(), stock.reload(), productSuppliers.reload()]);
     void onChanged();
   }
   const act = async (action, message) => {
@@ -154,6 +156,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
     <Drawer title={`${p.name} · #${p.id}`} onClose={onClose}>
       <div className="stats">
         <Stat label="In stock" value={p.stockQuantity} tone={stockTone(p)} />
+        {stock.data && <Stat label="On hold" value={stock.data.heldQuantity} />}
         <Stat label="Reorder at" value={p.reorderLevel ?? '—'} />
         <Stat label="Margin" value={p.pricing.grossMarginPercent === null ? '—' : `${p.pricing.grossMarginPercent.toFixed(1)} %`} />
         <Stat label="Version" value={p.version} />
@@ -161,9 +164,13 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
 
       {can('products.manage') && (
         <Card title="Details">
-          <form onSubmit={(event) => {
+          <form key={`${p.name}|${p.ean}|${p.active}`} onSubmit={(event) => {
             const values = formValues(event);
-            void act(() => api(`/inventory/products/${p.id}`, { method: 'PATCH', body: { name: values.name, ean: values.ean, active: values.active === 'true' } }), 'Product updated');
+            // `expected` makes the server refuse the edit if someone else changed the product meanwhile.
+            void act(() => api(`/inventory/products/${p.id}`, {
+              method: 'PATCH',
+              body: { name: values.name, ean: values.ean, active: values.active === 'true', expected: { name: p.name, ean: p.ean, active: p.active } },
+            }), 'Product updated');
           }}>
             <fieldset disabled={busy} className="form-grid">
               <Field label="Name" wide><input name="name" defaultValue={p.name} required /></Field>
@@ -179,7 +186,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
         {can('prices.manage') ? (
           <form key={p.version} onSubmit={(event) => {
             const values = formValues(event);
-            void act(() => api(`/inventory/products/${p.id}/pricing`, { method: 'PUT', body: { buyInPriceMinor: toMinor(values.buyInPrice), salePriceMinor: toMinor(values.salePrice), currency: values.currency } }), 'Prices updated and published to checkout');
+            void act(() => api(`/inventory/products/${p.id}/pricing`, { method: 'PUT', body: { buyInPriceMinor: toMinor(values.buyInPrice), salePriceMinor: toMinor(values.salePrice), currency: values.currency, expected: { buyInPriceMinor: p.pricing.buyInPriceMinor, salePriceMinor: p.pricing.salePriceMinor, currency: p.pricing.currency } } }), 'Prices updated and published to checkout');
           }}>
             <fieldset disabled={busy} className="form-grid">
               <PricingFields defaults={{ buyIn: fromMinor(p.pricing.buyInPriceMinor), sale: fromMinor(p.pricing.salePriceMinor), currency: p.pricing.currency }} />
@@ -197,6 +204,11 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
       {(can('stock.adjust') || can('products.manage')) && (
         <Card title="Stock">
           <div className="stack">
+            {stock.data && stock.data.heldQuantity > stock.data.quantity && (
+              <div className="notice warning" role="alert">
+                Only {stock.data.quantity} in stock, but {stock.data.heldQuantity} on hold for orders at the tills. Some of those orders cannot be fulfilled: check the count, or tell the tills.
+              </div>
+            )}
             {can('stock.adjust') && (
               <form onSubmit={(event) => {
                 const form = event.currentTarget;
@@ -267,7 +279,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
         )}
       </Card>
 
-      <Card title="Stock movements" className="flush">
+      {canStock && <Card title="Stock movements" className="flush">
         {(movements.data ?? []).length === 0 ? <Empty>No stock movements yet.</Empty> : (
           <div className="table-wrap">
             <table>
@@ -287,7 +299,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
             </table>
           </div>
         )}
-    </Card>
+      </Card>}
     </Drawer>
   );
 }

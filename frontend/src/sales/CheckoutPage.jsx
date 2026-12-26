@@ -29,6 +29,8 @@ export default function CheckoutPage() {
   const [method, setMethod] = useState('cash');
   const [cash, setCash] = useState('');
   const [cardAttempt, setCardAttempt] = useState(1);
+  // The card request failed without an answer, so the card may or may not have been charged.
+  const [cardUnclear, setCardUnclear] = useState(false);
   const [ean, setEan] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [customerId, setCustomerId] = useState('walk-in');
@@ -71,11 +73,22 @@ export default function CheckoutPage() {
   }
 
   async function createOrder() {
-    const result = await enqueue(() => run(() => api('/sales/orders', {
-      method: 'POST',
-      idempotencyKey: `checkout-${cart.id}`,
-      body: { cartId: cart.id, customerId: customerId.trim() || 'walk-in' },
-    })));
+    const result = await enqueue(() => run(async () => {
+      try {
+        return await api('/sales/orders', {
+          method: 'POST',
+          idempotencyKey: `checkout-${cart.id}`,
+          body: { cartId: cart.id, customerId: customerId.trim() || 'walk-in' },
+        });
+      } catch (error) {
+        if (error.code !== 'PRICE_CHANGED') throw error;
+        // Show the new prices; the cashier confirms them by pressing Pay again.
+        const refreshed = await api(`/sales/carts/${cart.id}/refresh-prices`, { method: 'POST' });
+        setCart(refreshed.cart);
+        notify('Prices have changed. Check the new total, then press Pay again.', 'warning');
+        return {};
+      }
+    }));
     if (result?.order) {
       setOrder(result.order);
       setCash(fromMinor(result.order.totalMinor));
@@ -104,17 +117,32 @@ export default function CheckoutPage() {
   }
 
   async function startCard() {
-    const result = await run(() => api(`/sales/orders/${order.id}/payments/card`, {
-      method: 'POST',
-      idempotencyKey: `card-${order.id}-${cardAttempt}`,
-    }));
+    const result = await run(async () => {
+      try {
+        return await api(`/sales/orders/${order.id}/payments/card`, {
+          method: 'POST',
+          idempotencyKey: `card-${order.id}-${cardAttempt}`,
+        });
+      } catch (error) {
+        if (!error.status || error.status >= 500) setCardUnclear(true);
+        throw error;
+      }
+    });
     if (result?.payment) {
+      setCardUnclear(false);
       setPayment(result.payment);
       if (result.payment.status === 'succeeded') {
         const receiptData = await run(() => api(`/sales/orders/${order.id}/receipt`));
         if (receiptData?.receipt) finish({ receipt: receiptData.receipt });
       }
     }
+  }
+
+  async function giveUpCard() {
+    const result = await run(() => api(`/sales/orders/${order.id}/payments/card/cancel`, { method: 'POST' }), 'Card payment cancelled');
+    if (!result) return;
+    setCardUnclear(false);
+    setCardAttempt((attempt) => attempt + 1);
   }
 
   async function settleCard(status) {
@@ -128,6 +156,11 @@ export default function CheckoutPage() {
     }
   }
 
+  async function cancelOrder() {
+    const result = await run(() => api(`/sales/orders/${order.id}/cancel`, { method: 'POST' }), 'Order cancelled');
+    if (result?.order) newSale();
+  }
+
   function newSale() {
     setCart(null);
     setOrder(null);
@@ -136,6 +169,7 @@ export default function CheckoutPage() {
     setChange(null);
     setCash('');
     setCardAttempt(1);
+    setCardUnclear(false);
     setCustomerId('walk-in');
     void catalog.reload();
     setTimeout(() => scanRef.current?.focus(), 0);
@@ -207,10 +241,10 @@ export default function CheckoutPage() {
           </Card>
 
           {order && !receipt && (
-            <Card title={`Payment · order ${order.id.slice(0, 8)}`} actions={<StatusBadge status={order.status} />}>
+            <Card title={`Payment · order ${order.id.slice(0, 8)}`} actions={<><StatusBadge status={order.status} /><button type="button" className="small danger" onClick={cancelOrder} disabled={busy || cardPending || cardUnclear}>Cancel order</button></>}>
               <div className="stack">
                 <div className="pay-methods">
-                  <button type="button" aria-pressed={method === 'cash'} onClick={() => setMethod('cash')} disabled={cardPending}>Cash</button>
+                  <button type="button" aria-pressed={method === 'cash'} onClick={() => setMethod('cash')} disabled={cardPending || cardUnclear}>Cash</button>
                   <button type="button" aria-pressed={method === 'card'} onClick={() => setMethod('card')} disabled={cardPending}>Card</button>
                 </div>
                 {method === 'cash' && (
@@ -228,6 +262,12 @@ export default function CheckoutPage() {
                 {method === 'card' && (
                   <div className="stack">
                     {!cardPending && <button type="button" className="primary large" onClick={startCard} disabled={busy}>Send {money(order.totalMinor, currency)} to card terminal</button>}
+                    {cardUnclear && (
+                      <div className="notice danger stack">
+                        <p>The card terminal did not confirm the payment. Send it again, or check that the card was not charged and cancel it.</p>
+                        <button type="button" className="danger" onClick={giveUpCard} disabled={busy}>Card was not charged: cancel</button>
+                      </div>
+                    )}
                     {payment?.method === 'card' && (
                       <div className={`notice ${payment.status === 'failed' || payment.status === 'cancelled' ? 'danger' : ''}`}>
                         Card payment <strong>{payment.status}</strong> · provider ref <code>{payment.providerReference}</code>
