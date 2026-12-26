@@ -6,6 +6,7 @@ import { employeePermissions } from "./permissions.js";
 import { getCookieToken } from "../../http/sessions/cookies.js";
 import { inventoryPermissions } from "../inventory/inventory-permissions.js";
 import { salesPermissions } from "../sales/permissions.js";
+import { LoginLimiter } from "./application/login-limiter.js";
 import { EmployeeConflictError } from "./application/ports.js";
 import type { EmployeeRepository, EmployeesModuleDependencies } from "./application/ports.js";
 
@@ -60,6 +61,7 @@ function employeeRow(employee: Awaited<ReturnType<EmployeeRepository["listEmploy
 export function createEmployeesRouter(context: ModuleContext, dependencies: EmployeesModuleDependencies): Router {
   const router = Router();
   const demoEnabled = context.config.environment === "development" && process.env.EMPLOYEES_DEMO_MODE === "true";
+  const loginLimiter = new LoginLimiter();
   const manageEmployees = [context.authenticate, context.requirePermissions([employeePermissions.employeeManage])];
 
   router.post("/login", async (request, response, next) => {
@@ -72,21 +74,33 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
       response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Username and password are required." } });
       return;
     }
+    const waitSeconds = loginLimiter.begin(body.username);
+    if (waitSeconds > 0) {
+      context.logger.security({ username: body.username.slice(0, 200) }, "Sign-in refused after too many failed attempts");
+      const minutes = Math.ceil(waitSeconds / 60);
+      response.setHeader("Retry-After", String(waitSeconds));
+      response.status(429).json({ error: { code: "TOO_MANY_ATTEMPTS", message: `Too many failed sign-in attempts. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.` } });
+      return;
+    }
+    let checked = false;
     try {
       const employee = await dependencies.employees.findLoginByUsername(body.username);
       const valid = employee !== null
         && employee.accountActive
         && employee.employeeActive
         && await dependencies.passwords.verify(body.password, employee.passwordHash);
+      checked = true;
       if (!valid || !employee) {
         await dependencies.audit.append({ action: "LOGIN_FAILED", username: body.username, success: false, occurredAt: new Date().toISOString() });
         response.status(401).json({ error: { code: "INVALID_CREDENTIALS", message: "Invalid username or password." } });
         return;
       }
+      loginLimiter.succeeded(body.username);
       await establishVerifiedSession(employee.userId, getCookieToken(request, context.config.session.cookieName) ?? undefined, response, context.config, context.sessions);
       await dependencies.audit.append({ action: "LOGIN_SUCCESS", username: employee.username, actorUserId: employee.userId, success: true, occurredAt: new Date().toISOString() });
       response.json({ data: { user: { userId: employee.userId, employeeId: employee.employeeId, username: employee.username, role: roleLabels[employee.role] } } });
     } catch (error) {
+      if (!checked) loginLimiter.undo(body.username);
       next(error);
     }
   });
