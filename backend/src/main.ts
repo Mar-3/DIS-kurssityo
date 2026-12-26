@@ -18,6 +18,7 @@ import { withTimeLimit } from "./shared/time-limit.js";
 import {
   createSalesModule,
   createSalesRouter,
+  checkCatalogReplication,
   PostgresOrderRepository,
   PostgresPaymentRepository,
   PostgresProductCatalogRepository,
@@ -27,13 +28,14 @@ import {
   SalesOutboxDispatcher,
 } from "./modules/sales/index.js";
 import { InMemoryInventoryRepository } from "./modules/inventory/infrastructure/memory/inventory.repository.js";
+import type { Product as InventoryProduct } from "./modules/inventory/domain/models.js";
 import { createDemoProducts } from "./modules/inventory/demo-products.js";
 import { ensureDemoProductSuppliers } from "./modules/inventory/demo-supplier.js";
 import { ensureDemoProductLocations } from "./modules/inventory/demo-locations.js";
 import { ensureDemoTransactions } from "./modules/inventory/demo-transactions.js";
 import { sampleProducts } from "./modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryOutboxRepository, MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
-import type { Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
+import type { Product as SalesProduct, Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
 import type { InventorySalesPort, StockReservationPort } from "./modules/sales/application/ports.js";
 import type { WarehouseReceiptSummary } from "./modules/inventory/domain/models.js";
 
@@ -152,6 +154,27 @@ const stockReservations: StockReservationPort = {
   },
   release: (orderId) => askInventory(inventoryRepository.releaseStock(orderId)).catch(logReservationFailure),
 };
+const toSalesProduct = (product: InventoryProduct): SalesProduct => ({
+  productId: product.id,
+  ean: product.ean,
+  name: product.name,
+  active: product.active,
+  unitPriceMinor: product.pricing.salePriceMinor,
+  currency: product.pricing.currency,
+  catalogUpdatedAt: product.updatedAt,
+});
+// Checkout confirms prices with Inventory, because the replicated catalog in Sales can fall behind.
+const catalogSource = {
+  async findByEan(ean: string) {
+    try {
+      const product = await inventoryRepository.findProductByEan(ean);
+      return product ? toSalesProduct(product) : null;
+    } catch (error) {
+      logger.warn({ ean, reason: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Inventory could not confirm a price at checkout");
+      throw error;
+    }
+  },
+};
 const sampleInventoryProducts = createDemoProducts(new Date().toISOString());
 if (!inventoryDatabase) {
   await Promise.all(sampleInventoryProducts.map((product) => inventoryRepository.createProduct(product)));
@@ -171,15 +194,7 @@ if (!inventoryDatabase) {
     }
     // Keep the memory fallback catalog aligned when Sales PostgreSQL is not configured.
     if (!salesDatabase) for (const product of await inventoryRepository.listProducts({})) {
-      await (salesCatalog as MemoryProductCatalogRepository).replace({
-        productId: product.id,
-        ean: product.ean,
-        name: product.name,
-        active: product.active,
-        unitPriceMinor: product.pricing.salePriceMinor,
-        currency: product.pricing.currency,
-        catalogUpdatedAt: product.updatedAt,
-      });
+      await (salesCatalog as MemoryProductCatalogRepository).replace(toSalesProduct(product));
     }
     logger.info({ module: "inventory" }, "Inventory is using PostgreSQL");
   } catch (error) {
@@ -195,15 +210,7 @@ if (!inventoryDatabase) {
 }
 if (config.environment === "development") {
   const inventoryProducts = await inventoryRepository.listProducts({});
-  const seedCatalog = new MemoryProductCatalogRepository(inventoryProducts.map((product) => ({
-    productId: product.id,
-    ean: product.ean,
-    name: product.name,
-    active: product.active,
-    unitPriceMinor: product.pricing.salePriceMinor,
-    currency: product.pricing.currency,
-    catalogUpdatedAt: product.updatedAt,
-  })));
+  const seedCatalog = new MemoryProductCatalogRepository(inventoryProducts.map(toSalesProduct));
   const seedSales = createSalesModule({
     productCatalog: seedCatalog,
     ...(salesDatabase ? {
@@ -234,7 +241,14 @@ const app = createApp({
       outboxRepository: salesOutbox,
       inventorySalesPort,
       stockReservations,
+      ...(salesDatabase && inventoryDatabase ? { catalogSource } : {}),
     }),
+  },
+  healthChecks: {
+    ...(employeesDatabase ? { employeesDatabase: () => employeesDatabase.checkHealth() } : {}),
+    ...(inventoryDatabase ? { inventoryDatabase: () => inventoryDatabase.checkHealth() } : {}),
+    ...(salesDatabase ? { salesDatabase: () => salesDatabase.checkHealth() } : {}),
+    ...(salesDatabase && inventoryDatabase ? { catalogReplication: () => checkCatalogReplication(salesDatabase) } : {}),
   },
 });
 

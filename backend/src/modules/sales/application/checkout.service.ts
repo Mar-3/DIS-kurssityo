@@ -60,10 +60,12 @@ export class CheckoutService {
     if (cart.status !== "open") throw new CartNotEditableError(input.cartId);
     if (cart.items.length === 0 || !cart.currency) throw new EmptyCartError(input.cartId);
 
+    // Together, so that an unreachable Inventory is waited for once and not once per item.
+    const currentProducts = await Promise.all(cart.items.map((item) => this.products.findCurrentByEan(item.ean)));
     const refreshed = [];
     const changes: Array<{ ean: string; previousMinor: number; currentMinor: number }> = [];
-    for (const item of cart.items) {
-      const current = await this.products.findByEan(item.ean);
+    for (const [index, item] of cart.items.entries()) {
+      const current = currentProducts[index]!;
       if (!current.active) throw new ProductInactiveError(item.ean);
       if (current.currency !== cart.currency) {
         throw new PriceChangedError([{ ean: item.ean, previousMinor: item.unitPriceMinor, currentMinor: current.unitPriceMinor }]);

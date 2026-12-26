@@ -29,4 +29,25 @@ BEGIN
     END IF;
 END
 $$;
-\echo 'Sales product catalog subscription is enabled.'
+
+-- "Enabled" only means the copy may start. Wait until the first copy has finished ('r' = ready).
+DO $$
+DECLARE
+    deadline TIMESTAMPTZ := clock_timestamp() + interval '2 minutes';
+BEGIN
+    LOOP
+        EXIT WHEN EXISTS (
+            SELECT 1 FROM pg_subscription_rel r JOIN pg_subscription s ON s.oid = r.srsubid
+            WHERE s.subname = 'sales_product_catalog_sub'
+        ) AND NOT EXISTS (
+            SELECT 1 FROM pg_subscription_rel r JOIN pg_subscription s ON s.oid = r.srsubid
+            WHERE s.subname = 'sales_product_catalog_sub' AND r.srsubstate <> 'r'
+        );
+        IF clock_timestamp() > deadline THEN
+            RAISE EXCEPTION 'The first copy of the product catalog did not finish within 2 minutes; see the Sales and Inventory database logs.';
+        END IF;
+        PERFORM pg_sleep(0.5);
+    END LOOP;
+END
+$$;
+\echo 'Sales product catalog is copied and replicating.'

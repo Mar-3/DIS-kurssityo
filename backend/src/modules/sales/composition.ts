@@ -45,6 +45,8 @@ export interface SalesModuleOptions {
   /** Must cover the same storage as the repositories above; defaults to an in-process lock. */
   saleTransaction?: SaleTransaction;
   stockReservations?: StockReservationPort;
+  /** Inventory's own product data. Checkout confirms prices here because productCatalog can be out of date. */
+  catalogSource?: Pick<ProductCatalogRepository, "findByEan">;
 }
 
 export function createSalesModule(options: SalesModuleOptions = {}) {
@@ -57,7 +59,7 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const receiptRepository = options.receiptRepository ?? new MemoryReceiptRepository();
   const outboxRepository = options.outboxRepository ?? new MemoryOutboxRepository();
   const cardPaymentProvider = options.cardPaymentProvider ?? new MemoryCardPaymentProvider();
-  const productLookup = new ProductLookupService(productCatalog);
+  const productLookup = new ProductLookupService(productCatalog, options.catalogSource);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
   const stockHold = new StockHold(options.stockReservations, outboxRepository);
   const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock, stockHold);

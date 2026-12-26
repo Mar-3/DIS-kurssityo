@@ -12,7 +12,7 @@ docker compose -f postgres/docker-compose.yml up --build -d
 
 Compose builds the frontend and API, starts PostgreSQL primaries and standbys, enables the Inventory-to-Sales catalog subscription, and waits for the module databases before starting the API. On an empty Inventory database, the development API automatically seeds **400 deterministic demo products**. No separate seed step is needed on first startup.
 
-Open the app at <http://localhost:8080>. The API health check is at <http://localhost:3001/api/health>.
+Open the app at <http://localhost:8080>. The API health check is at <http://localhost:3001/api/health>. It returns `503` and names the failing check when a database is unreachable or the product catalog is not replicating to Sales.
 
 ### Sign in
 
