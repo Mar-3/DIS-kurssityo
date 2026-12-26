@@ -34,6 +34,23 @@ COMMENT ON COLUMN app.customerorder.customerrecordid IS 'Set when the entered re
 COMMENT ON COLUMN app.customerorder.employeeid IS 'Employees-owned ID; validated from trusted auth context, no cross-database FK.';
 COMMENT ON COLUMN app.customerorder.roleid IS 'Optional historical role ID snapshot; never used for authorization.';
 
+-- Checkout carts. Expired rows are removed a day later, when a new cart is created.
+CREATE TABLE app.cart (
+    id UUID PRIMARY KEY,
+    customerid VARCHAR(200),
+    status VARCHAR(16) NOT NULL CHECK (status IN ('open', 'checked_out', 'expired')),
+    currency CHAR(3) CHECK (currency ~ '^[A-Z]{3}$'),
+    totalminor BIGINT NOT NULL CHECK (totalminor >= 0),
+    items JSONB NOT NULL,
+    createdat TIMESTAMPTZ NOT NULL,
+    updatedat TIMESTAMPTZ NOT NULL,
+    expiresat TIMESTAMPTZ NOT NULL,
+    -- Held by the API instance that is changing the cart. It lapses by itself if that instance stops.
+    locktoken UUID,
+    lockeduntil TIMESTAMPTZ
+);
+CREATE INDEX cart_expiresat_idx ON app.cart (expiresat);
+
 CREATE TABLE app.orderitem (
     id UUID PRIMARY KEY,
     orderid UUID NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
