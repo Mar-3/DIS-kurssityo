@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { api, dateTime, money } from '../lib/api.js';
+import { api, dateTime, hasPermission, money } from '../lib/api.js';
 import { Badge, Card, Drawer, Empty, Field, PageHeader, formValues, useAction, useLoader } from '../lib/ui.jsx';
 
 const optional = (values, keys) => Object.fromEntries(keys.filter((key) => values[key]).map((key) => [key, values[key]]));
 
-export default function SuppliersPage() {
+export default function SuppliersPage({ user }) {
+  const canManage = hasPermission(user, 'inventory.suppliers.manage');
   const [query, setQuery] = useState('');
   const suppliers = useLoader(() => api('/inventory/suppliers', { query: { q: query } }).then((data) => data.items), [query]);
   const [selectedId, setSelectedId] = useState(null);
@@ -42,7 +43,7 @@ export default function SuppliersPage() {
             </div>
           )}
         </Card>
-        <Card title="New supplier">
+        {canManage && <Card title="New supplier">
           <form onSubmit={create}>
             <fieldset disabled={busy} className="form-grid">
               <Field label="Name" wide><input name="name" required maxLength={200} /></Field>
@@ -54,14 +55,14 @@ export default function SuppliersPage() {
             </fieldset>
             <div className="form-actions"><button className="primary" disabled={busy}>Create supplier</button></div>
           </form>
-        </Card>
+        </Card>}
       </div>
-      {selectedId && <SupplierDrawer supplierId={selectedId} onClose={() => setSelectedId(null)} onChanged={suppliers.reload} />}
+      {selectedId && <SupplierDrawer supplierId={selectedId} canManage={canManage} onClose={() => setSelectedId(null)} onChanged={suppliers.reload} />}
     </>
   );
 }
 
-function SupplierDrawer({ supplierId, onClose, onChanged }) {
+function SupplierDrawer({ supplierId, canManage, onClose, onChanged }) {
   const detail = useLoader(() => api(`/inventory/suppliers/${supplierId}`), [supplierId]);
   const [run, busy] = useAction();
   const supplier = detail.data?.supplier;
@@ -81,7 +82,7 @@ function SupplierDrawer({ supplierId, onClose, onChanged }) {
       <p className="faint">Created {dateTime(supplier.createdAt)} · reference {supplier.externalReference ?? '—'}</p>
       <Card title="Details">
         <form onSubmit={save}>
-          <fieldset disabled={busy} className="form-grid">
+          <fieldset disabled={busy || !canManage} className="form-grid">
             <Field label="Name" wide><input name="name" defaultValue={supplier.name} required /></Field>
             <Field label="Contact person"><input name="contact" defaultValue={supplier.contact ?? ''} /></Field>
             <Field label="Email"><input name="email" type="email" defaultValue={supplier.email ?? ''} /></Field>
@@ -89,7 +90,7 @@ function SupplierDrawer({ supplierId, onClose, onChanged }) {
             <Field label="Status"><select name="active" defaultValue={String(supplier.active)}><option value="true">Active</option><option value="false">Inactive (no new orders)</option></select></Field>
             <Field label="Address" wide><input name="address" defaultValue={supplier.address ?? ''} /></Field>
           </fieldset>
-          <div className="form-actions"><button className="primary" disabled={busy}>Save</button></div>
+          {canManage && <div className="form-actions"><button className="primary" disabled={busy}>Save</button></div>}
         </form>
       </Card>
       <Card className="flush" title="Products from this supplier">

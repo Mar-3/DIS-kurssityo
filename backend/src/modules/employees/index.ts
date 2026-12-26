@@ -7,8 +7,10 @@ import { getCookieToken } from "../../http/sessions/cookies.js";
 import { inventoryPermissions } from "../inventory/inventory-permissions.js";
 import { salesPermissions } from "../sales/permissions.js";
 import { LoginLimiter } from "./application/login-limiter.js";
+import { NotFoundError, ValidationError } from "../../shared/errors/app-error.js";
+import { reviewAccountChange } from "./application/account-rules.js";
 import { EmployeeConflictError } from "./application/ports.js";
-import type { EmployeeRepository, EmployeesModuleDependencies } from "./application/ports.js";
+import type { EmployeeRepository, EmployeeSummary, EmployeesModuleDependencies } from "./application/ports.js";
 
 const roleLabels: Record<EmployeeRole, string> = {
   database_administrator: "Database Administrator",
@@ -26,6 +28,18 @@ const customerSupportPermissions = [
   salesPermissions.orderRead,
   salesPermissions.receiptRead,
   inventoryPermissions.productsRead,
+  inventoryPermissions.suppliersRead,
+];
+
+/** Managers maintain products and prices. Supplier data is read-only for them; stock and ordering stay with the warehouse. */
+const salesManagerPermissions = [
+  ...Object.values(salesPermissions),
+  employeePermissions.employeeRead,
+  employeePermissions.employeeManage,
+  inventoryPermissions.productsRead,
+  inventoryPermissions.productsManage,
+  inventoryPermissions.pricesManage,
+  inventoryPermissions.suppliersRead,
 ];
 
 export async function resolveEmployeeAuthorization(userId: string, repository: EmployeeRepository): Promise<UserAuthorization | null> {
@@ -34,7 +48,7 @@ export async function resolveEmployeeAuthorization(userId: string, repository: E
   const permissions = employee.role === "database_administrator"
     ? [...Object.values(employeePermissions), ...Object.values(inventoryPermissions), ...Object.values(salesPermissions)]
     : employee.role === "sales_manager"
-      ? [...Object.values(salesPermissions), employeePermissions.employeeRead, employeePermissions.employeeManage]
+      ? salesManagerPermissions
       : employee.role === "warehouse_employee"
         ? Object.values(inventoryPermissions)
         : employee.role === "cashier"
@@ -45,7 +59,7 @@ export async function resolveEmployeeAuthorization(userId: string, repository: E
   return { userId: employee.userId, employeeId: String(employee.employeeId), roles: [employee.role], permissions };
 }
 
-function employeeRow(employee: Awaited<ReturnType<EmployeeRepository["listEmployees"]>>[number]) {
+function employeeRow(employee: EmployeeSummary) {
   return {
     employee_id: employee.employeeId,
     first_name: employee.firstName,
@@ -147,7 +161,6 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
     }
   });
 
-  // TODO(E-07/E-09/E-11/E-15): Add authorized employee/account status changes and role assignment routes.
   router.post("/employees", ...manageEmployees, async (request, response, next) => {
     const body = request.body as Record<string, unknown>;
     const { firstName, lastName, email, username, password } = body;
@@ -185,6 +198,30 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
         response.status(409).json({ error: { code: "EMPLOYEE_CONFLICT", message: error.message } });
         return;
       }
+      next(error);
+    }
+  });
+
+  router.patch("/employees/:employeeId", ...manageEmployees, async (request, response, next) => {
+    try {
+      const actor = request.auth!;
+      const body = (request.body ?? {}) as Record<string, unknown>;
+      const role = typeof body.role === "string" ? roleByLabel[body.role] ?? body.role : body.role;
+      if (role !== undefined && !Object.hasOwn(roleLabels, String(role))) throw new ValidationError([{ field: "role", issue: "Must be an existing role." }]);
+      if (body.active !== undefined && typeof body.active !== "boolean") throw new ValidationError([{ field: "active", issue: "Must be true or false." }]);
+      if (role === undefined && body.active === undefined) throw new ValidationError([{ issue: "Give a role or an active status to change." }]);
+      const change = {
+        ...(role === undefined ? {} : { role: role as EmployeeRole }),
+        ...(body.active === undefined ? {} : { active: body.active }),
+      };
+      const id = String(request.params.employeeId);
+      const employee = /^\d{1,15}$/.test(id)
+        ? await dependencies.employees.updateAccount(Number(id), change, (target, otherActiveAdministrators) =>
+          reviewAccountChange(actor, request.requestId, change, target, otherActiveAdministrators))
+        : null;
+      if (!employee) throw new NotFoundError("Employee not found.");
+      response.json({ data: { employee: employeeRow(employee) } });
+    } catch (error) {
       next(error);
     }
   });

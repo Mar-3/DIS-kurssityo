@@ -76,6 +76,7 @@ export function createInventoryRoutes(
   const stockRead = [context.authenticate, context.requirePermissions([inventoryPermissions.stockRead])];
   const stockAdjust = [context.authenticate, context.requirePermissions([inventoryPermissions.stockAdjust])];
   const reorderRead = [context.authenticate, context.requirePermissions([inventoryPermissions.reorderRead])];
+  const supplierRead = [context.authenticate, context.requirePermissions([inventoryPermissions.suppliersRead])];
   const supplierManage = [context.authenticate, context.requirePermissions([inventoryPermissions.suppliersManage])];
   const ordersManage = [context.authenticate, context.requirePermissions([inventoryPermissions.ordersManage])];
   const receivingProcess = [context.authenticate, context.requirePermissions([inventoryPermissions.receivingProcess])];
@@ -183,14 +184,14 @@ export function createInventoryRoutes(
     },
   ));
 
-  router.get("/suppliers", ...supplierManage, validatedHandler({ query: supplierQuery }, async (_request, response, { query }) => {
+  router.get("/suppliers", ...supplierRead, validatedHandler({ query: supplierQuery }, async (_request, response, { query }) => {
     response.json({ data: { items: await service.listSuppliers(query.query) } });
   }));
   router.post("/suppliers", ...supplierManage, validatedHandler({ body: createSupplierBody }, async (_request, response, { body }) => {
     const supplier = await service.createSupplier(body);
     response.location(`/api/inventory/suppliers/${encodeURIComponent(supplier.id)}`).status(201).json({ data: { supplier } });
   }));
-  router.get("/suppliers/:supplierId", ...supplierManage, validatedHandler({ params: supplierParams }, async (_request, response, { params }) => {
+  router.get("/suppliers/:supplierId", ...supplierRead, validatedHandler({ params: supplierParams }, async (_request, response, { params }) => {
     const [supplier, products] = await Promise.all([service.getSupplier(params.supplierId), service.listSupplierProducts(params.supplierId)]);
     response.json({ data: { supplier, products } });
   }));
@@ -200,7 +201,7 @@ export function createInventoryRoutes(
       response.json({ data: { supplier: await service.updateSupplier(params.supplierId, body) } });
     },
   ));
-  router.get("/suppliers/:supplierId/products", ...supplierManage, validatedHandler(
+  router.get("/suppliers/:supplierId/products", ...supplierRead, validatedHandler(
     { params: supplierParams },
     async (_request, response, { params }) => {
       response.json({ data: { items: await service.listSupplierProducts(params.supplierId) } });
