@@ -66,6 +66,10 @@ export function registerSalesRoutes(
     res.json({ data: { cart: await sales.carts.removeItem(requiredParam(req, "cartId"), requiredParam(req, "ean")) } });
   }));
 
+  router.post("/carts/:cartId/refresh-prices", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
+    res.json({ data: { cart: await sales.carts.refreshPrices(requiredParam(req, "cartId")) } });
+  }));
+
   router.post("/orders", ...(guards.orderCreate ?? []), asyncRoute(async (req, res) => {
     const body = requiredObject(req.body);
     const employeeId = resolveEmployee(req);

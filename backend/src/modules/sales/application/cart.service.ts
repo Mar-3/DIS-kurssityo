@@ -106,6 +106,26 @@ export class CartService {
     return this.saveItems(cart, items, currency);
   }
 
+  /** Moves every line to its current price, after checkout reported PRICE_CHANGED and the cashier accepted it. */
+  async refreshPrices(cartId: Id): Promise<ShoppingCart> {
+    const cart = await this.loadOpen(cartId);
+    const items: CartItem[] = [];
+    let currency: string | null = null;
+    for (const item of cart.items) {
+      const product = await this.products.findByEan(item.ean);
+      if (!product.active) throw new ProductInactiveError(item.ean);
+      if (currency !== null && currency !== product.currency) throw new CurrencyMismatchError(currency, product.currency);
+      currency = product.currency;
+      items.push({
+        ...item,
+        productName: product.name,
+        unitPriceMinor: product.unitPriceMinor,
+        lineTotalMinor: calculateLineTotal(item.quantity, product.unitPriceMinor),
+      });
+    }
+    return this.saveItems(cart, items, currency);
+  }
+
   private async loadOpen(cartId: Id): Promise<ShoppingCart> {
     const cart = await this.carts.findById(cartId);
     if (!cart) throw new CartNotFoundError(cartId);

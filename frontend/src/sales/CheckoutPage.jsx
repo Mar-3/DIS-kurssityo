@@ -73,11 +73,22 @@ export default function CheckoutPage() {
   }
 
   async function createOrder() {
-    const result = await enqueue(() => run(() => api('/sales/orders', {
-      method: 'POST',
-      idempotencyKey: `checkout-${cart.id}`,
-      body: { cartId: cart.id, customerId: customerId.trim() || 'walk-in' },
-    })));
+    const result = await enqueue(() => run(async () => {
+      try {
+        return await api('/sales/orders', {
+          method: 'POST',
+          idempotencyKey: `checkout-${cart.id}`,
+          body: { cartId: cart.id, customerId: customerId.trim() || 'walk-in' },
+        });
+      } catch (error) {
+        if (error.code !== 'PRICE_CHANGED') throw error;
+        // Show the new prices; the cashier confirms them by pressing Pay again.
+        const refreshed = await api(`/sales/carts/${cart.id}/refresh-prices`, { method: 'POST' });
+        setCart(refreshed.cart);
+        notify('Prices have changed. Check the new total, then press Pay again.', 'warning');
+        return {};
+      }
+    }));
     if (result?.order) {
       setOrder(result.order);
       setCash(fromMinor(result.order.totalMinor));

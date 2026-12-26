@@ -44,14 +44,27 @@ export class CheckoutService {
       customerId: input.customerId,
       employeeId: input.employeeId,
     });
-    const priorOrder = await this.orders.findByIdempotencyKey(input.employeeId, input.idempotencyKey);
-    if (priorOrder) {
-      if (priorOrder.requestFingerprint !== requestFingerprint) {
-        throw new IdempotencyConflictError(input.idempotencyKey);
-      }
-      return cloneOrder(priorOrder);
+    const prior = await this.findPrior(input, requestFingerprint);
+    if (prior) return prior;
+    try {
+      return await this.createOrder(input, requestFingerprint);
+    } catch (error) {
+      // A simultaneous request with the same key may have created the order first. That can surface here
+      // as a key conflict, a checked-out cart or missing stock: answer with the order it created.
+      const created = await this.findPrior(input, requestFingerprint);
+      if (created) return created;
+      throw error;
     }
+  }
 
+  private async findPrior(input: CheckoutRequest, requestFingerprint: string): Promise<CustomerOrder | null> {
+    const prior = await this.orders.findByIdempotencyKey(input.employeeId, input.idempotencyKey);
+    if (!prior) return null;
+    if (prior.requestFingerprint !== requestFingerprint) throw new IdempotencyConflictError(input.idempotencyKey);
+    return cloneOrder(prior);
+  }
+
+  private async createOrder(input: CheckoutRequest, requestFingerprint: string): Promise<CustomerOrder> {
     const cart = await this.carts.findById(input.cartId);
     if (!cart) throw new CartNotFoundError(input.cartId);
     if (Date.parse(cart.expiresAt) <= this.clock.now().getTime()) {

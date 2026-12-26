@@ -155,3 +155,15 @@ test("receipts stored without product IDs get them from the order lines", { skip
   const [receipt] = await sales.receipts.list();
   assert.equal(receipt?.items[0]?.productId, "1");
 });
+
+test("simultaneous checkouts with the same key all get the same order", { skip }, async () => {
+  const sales = module();
+  for (let round = 0; round < 10; round += 1) {
+    const cart = await sales.carts.create();
+    await sales.carts.addItem(cart.id, EAN, 1);
+    const request = { cartId: cart.id, customerId: "walk-in", employeeId: "4", idempotencyKey: cart.id };
+    const orders = await Promise.all(Array.from({ length: 6 }, () => sales.checkout.checkout(request)));
+    assert.equal(new Set(orders.map((order) => order.id)).size, 1);
+  }
+  assert.equal(await count("customerorder"), 10);
+});

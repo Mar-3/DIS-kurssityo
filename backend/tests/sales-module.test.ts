@@ -324,3 +324,14 @@ test("cancelling an order releases its reserved stock", async () => {
   await sales.cancellation.cancel(order.id);
   assert.deepEqual(released, [order.id]);
 });
+
+test("after a price change the cart can be refreshed and checked out at the new price", async () => {
+  const sales = fixture();
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, EAN, 2);
+  await sales.catalog.replace({ productId: "product-1", ean: EAN, name: "Organic coffee beans 250 g", unitPriceMinor: 700, currency: "EUR", active: true });
+  const request = { cartId: cart.id, customerId: "walk-in", employeeId: "employee-1", idempotencyKey: "refresh" };
+  await assert.rejects(sales.checkout.checkout(request), PriceChangedError);
+  assert.equal((await sales.carts.refreshPrices(cart.id)).totalMinor, 1400);
+  assert.equal((await sales.checkout.checkout(request)).totalMinor, 1400);
+});
