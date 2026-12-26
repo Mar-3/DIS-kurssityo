@@ -76,7 +76,7 @@ test("catalog outbox dispatch claims each event once, retries failures, and mark
   const pending = await db.query("SELECT status, attempts, lasterrorcode, availableat > now() AS later FROM app.catalogoutbox");
   assert.deepEqual(pending.rows[0], { status: "pending", attempts: 1, lasterrorcode: "Error", later: true });
 
-  await db.query("UPDATE app.catalogoutbox SET availableat = now()");
+  await db.query("UPDATE app.catalogoutbox SET availableat = now() - interval '1 second'");
   fail = false;
   const [first, second] = await Promise.all([dispatcher.dispatchBatch(), dispatcher.dispatchBatch()]);
   assert.equal(first.published + second.published, 1, "two workers must not both publish the event");
