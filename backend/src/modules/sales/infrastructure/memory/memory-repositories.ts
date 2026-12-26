@@ -155,6 +155,10 @@ export class MemoryOutboxRepository implements OutboxRepository {
     });
   }
 
+  async listUndelivered(limit: number): Promise<SaleCompletedEvent[]> {
+    return [...this.undelivered.keys()].slice(0, limit).map((eventId) => this.events.get(eventId)!);
+  }
+
   async markDelivered(eventId: string): Promise<void> {
     this.undelivered.delete(eventId);
   }

@@ -59,7 +59,7 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const cardPaymentProvider = options.cardPaymentProvider ?? new MemoryCardPaymentProvider();
   const productLookup = new ProductLookupService(productCatalog);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
-  const stockHold = new StockHold(options.stockReservations);
+  const stockHold = new StockHold(options.stockReservations, outboxRepository);
   const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock, stockHold);
   const saleTransaction = options.saleTransaction ?? new MemorySaleTransaction({
     orders: orderRepository, payments: paymentRepository, receipts: receiptRepository, outbox: outboxRepository,

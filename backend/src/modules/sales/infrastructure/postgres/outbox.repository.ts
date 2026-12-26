@@ -31,6 +31,14 @@ export class PostgresOutboxRepository implements OutboxRepository {
     return result.rows.map((row) => ({ event: toEvent(row.payload), attempts: Number(row.attempts) }));
   }
 
+  async listUndelivered(limit: number): Promise<readonly SaleCompletedEvent[]> {
+    const result = await this.db.query<{ payload: SaleCompletedEvent }>(
+      "SELECT payload FROM app.salesoutbox WHERE status IN ('pending', 'in_flight') ORDER BY createdat LIMIT $1",
+      [limit],
+    );
+    return result.rows.map((row) => toEvent(row.payload));
+  }
+
   async markDelivered(eventId: string): Promise<void> {
     await this.db.query(
       "UPDATE app.salesoutbox SET status = 'delivered', deliveredat = now(), leaseuntil = NULL WHERE eventid = $1 AND status <> 'delivered'",

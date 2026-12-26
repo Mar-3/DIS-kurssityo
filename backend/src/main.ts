@@ -14,6 +14,7 @@ import { ScryptPasswordHasher, hashDemoPassword } from "./modules/employees/appl
 import { createInventoryModule, PostgresCatalogOutbox, PostgresInventoryRepository } from "./modules/inventory/index.js";
 import type { InventoryRepository } from "./modules/inventory/index.js";
 import { PostgresDatabase } from "./shared/database/postgres.js";
+import { withTimeLimit } from "./shared/time-limit.js";
 import {
   createSalesModule,
   createSalesRouter,
@@ -130,8 +131,11 @@ const inventoryModule = createInventoryModule(moduleContext, {
   },
 });
 const salesOutbox = salesDatabase ? new PostgresOutboxRepository(salesDatabase) : new MemoryOutboxRepository();
+// Sales never waits longer than this for Inventory, whose writes can stall while its standby is down.
+const INVENTORY_WAIT_MS = 3_000;
+const askInventory = <T>(work: Promise<T>) => withTimeLimit(work, INVENTORY_WAIT_MS, "Inventory did not answer in time.");
 const inventorySalesPort: InventorySalesPort = {
-  publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined),
+  publish: (event) => askInventory(inventoryModule.saleCompletedConsumer.consume(event)).then(() => undefined),
 };
 // How long an unpaid order keeps its stock. Starting a payment renews the hold.
 const STOCK_HOLD_MS = 30 * 60_000;
@@ -142,11 +146,11 @@ const logReservationFailure = (error: unknown): never => {
 const stockReservations: StockReservationPort = {
   reserve(orderId, items) {
     const now = Date.now();
-    return inventoryRepository.reserveStock({
+    return askInventory(inventoryRepository.reserveStock({
       saleId: orderId, items, now: new Date(now).toISOString(), expiresAt: new Date(now + STOCK_HOLD_MS).toISOString(),
-    }).catch(logReservationFailure);
+    })).catch(logReservationFailure);
   },
-  release: (orderId) => inventoryRepository.releaseStock(orderId).catch(logReservationFailure),
+  release: (orderId) => askInventory(inventoryRepository.releaseStock(orderId)).catch(logReservationFailure),
 };
 const sampleInventoryProducts = createDemoProducts(new Date().toISOString());
 if (!inventoryDatabase) {
@@ -180,6 +184,12 @@ if (!inventoryDatabase) {
     logger.info({ module: "inventory" }, "Inventory is using PostgreSQL");
   } catch (error) {
     logger.error({ errorName: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Inventory database is unreachable; check INVENTORY_DATABASE_URL and that the database is running");
+    process.exit(1);
+  }
+  // Without this table every stock deduction would fail after the customer has paid.
+  const reservations = await inventoryDatabase.query("SELECT to_regclass('app.stockreservation') IS NOT NULL AS present");
+  if (!reservations.rows[0]?.present) {
+    logger.error({ migration: "postgres/migrations/inventory/V20261226_01__stock_reservations.sql" }, "The Inventory database is missing a migration; apply it and start again");
     process.exit(1);
   }
 }
@@ -236,12 +246,15 @@ const catalogRetry = setInterval(() => {
 }, 1_000);
 catalogRetry.unref();
 const salesOutboxDispatcher = new SalesOutboxDispatcher(salesOutbox, inventorySalesPort);
+let dispatchingSales = false;
 const salesRetry = setInterval(() => {
+  if (dispatchingSales) return;
+  dispatchingSales = true;
   void salesOutboxDispatcher.dispatchBatch().then(({ failed }) => {
     for (const failure of failed) logger.warn({ eventId: failure.eventId, attempts: failure.attempts, reason: failure.errorName }, "Sale not yet applied to Inventory stock; it will be retried");
   }).catch((error: unknown) => {
     logger.error({ errorName: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Sales outbox dispatch failed");
-  });
+  }).finally(() => { dispatchingSales = false; });
 }, 1_000);
 salesRetry.unref();
 server.listen(config.port, config.host, () => {

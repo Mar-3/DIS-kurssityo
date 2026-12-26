@@ -87,11 +87,14 @@ test("the stored event is redelivered unchanged, once, across two workers", { sk
   const publish = async (event: SaleCompletedEvent) => { sent.push(JSON.stringify(event)); if (!up) throw new Error("down"); };
   const sales = module(publish);
   await sales.payments.confirmCash((await createOrder(sales)).id, 1000, "cash");
+  const outbox = new PostgresOutboxRepository(db);
+  assert.deepEqual((await outbox.listUndelivered(10)).map((event) => JSON.stringify(event)), sent);
   up = true;
   const dispatcher = new SalesOutboxDispatcher(new PostgresOutboxRepository(db), { publish }, { now: () => new Date(Date.now() + 1_000) });
   const results = await Promise.all([dispatcher.dispatchBatch(), dispatcher.dispatchBatch()]);
   assert.equal(results[0].delivered + results[1].delivered, 1);
   assert.equal(sent.length, 2);
   assert.equal(sent[1], sent[0], "Inventory fingerprints the serialized event");
+  assert.deepEqual(await outbox.listUndelivered(10), []);
   assert.equal((await db.query("SELECT status FROM app.salesoutbox")).rows[0]!.status, "delivered");
 });

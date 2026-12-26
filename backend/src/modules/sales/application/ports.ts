@@ -47,6 +47,8 @@ export interface OutboxRepository {
   append(event: SaleCompletedEvent): Promise<void>;
   /** Leases undelivered events that are due, so two workers never take the same one. */
   claimDue(now: string, limit: number): Promise<readonly ClaimedSaleEvent[]>;
+  /** Sales Inventory has not confirmed yet, oldest first, whether or not a retry is due. */
+  listUndelivered(limit: number): Promise<readonly SaleCompletedEvent[]>;
   markDelivered(eventId: string): Promise<void>;
   recordFailure(eventId: string, errorCode: string, nextAttemptAt: string): Promise<void>;
 }

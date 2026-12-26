@@ -22,6 +22,8 @@ import {
 import type { Clock, IdGenerator } from "../src/modules/sales/application/ports.js";
 import type { Product as SalesProduct, SaleCompletedEvent } from "../src/modules/sales/domain/models.js";
 import { SalesOutboxDispatcher } from "../src/modules/sales/application/sales-outbox.dispatcher.js";
+import { withTimeLimit } from "../src/shared/time-limit.js";
+import { DependencyUnavailableError } from "../src/shared/errors/app-error.js";
 import { sampleProducts } from "../src/modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryCardPaymentProvider, MemoryProductCatalogRepository } from "../src/modules/sales/infrastructure/memory/memory-repositories.js";
 import { DefaultInventoryService } from "../src/modules/inventory/application/inventory.service.js";
@@ -398,9 +400,15 @@ async function reservationFixture(coffeeStock: number) {
   const consumer = new SaleCompletedConsumer(inventory);
   let time = NOW.getTime();
   let up = true;
+  const publisher = {
+    async publish(event: SaleCompletedEvent) {
+      if (!up) throw new Error("Inventory database unavailable");
+      await consumer.consume(event);
+    },
+  };
   const sales = createSalesModule({
     clock: { now: () => new Date(time) },
-    inventorySalesPort: { publish: async (event) => { await consumer.consume(event); } },
+    inventorySalesPort: publisher,
     stockReservations: {
       async reserve(saleId, items) {
         if (!up) throw new Error("Inventory database unavailable");
@@ -414,6 +422,7 @@ async function reservationFixture(coffeeStock: number) {
     stock: async () => (await inventory.findProductById("product-1"))!.stockQuantity,
     advanceTime(milliseconds: number) { time += milliseconds; },
     setInventoryUp(value: boolean) { up = value; },
+    dispatcher: () => new SalesOutboxDispatcher(sales.outboxRepository, publisher, { now: () => new Date(time) }),
     async cart(quantity: number) {
       const cart = await sales.carts.create();
       await sales.carts.addItem(cart.id, COFFEE, quantity);
@@ -478,4 +487,32 @@ test("checkout and payment continue without a reservation when Inventory is down
   sales.setInventoryUp(false);
   const order = await sales.checkout.checkout(await sales.cart(1));
   assert.equal((await sales.payments.confirmCash(order.id, 5000, "cash")).payment.status, "succeeded");
+});
+
+test("a paid sale keeps its stock until Inventory has deducted it, even after its hold expired", async () => {
+  const sales = await reservationFixture(1);
+  const paid = await sales.checkout.checkout(await sales.cart(1));
+  sales.setInventoryUp(false);
+  await sales.payments.confirmCash(paid.id, 5000, "cash");
+  sales.advanceTime(3 * 60 * 60_000);
+  sales.setInventoryUp(true);
+  await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
+  assert.equal((await sales.dispatcher().dispatchBatch()).delivered, 1);
+  assert.equal(await sales.stock(), 0);
+});
+
+test("undelivered sales are retried at least once a minute", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  sales.setInventoryUp(false);
+  await sales.payments.confirmCash(order.id, 5000, "cash");
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    assert.equal((await sales.dispatcher().dispatchBatch()).failed.length, 1);
+    sales.advanceTime(60_000);
+  }
+});
+
+test("waiting for a stalled dependency ends at the time limit", async () => {
+  await assert.rejects(withTimeLimit(new Promise(() => undefined), 20, "too slow"), DependencyUnavailableError);
+  assert.equal(await withTimeLimit(Promise.resolve("answer"), 20, "too slow"), "answer");
 });
