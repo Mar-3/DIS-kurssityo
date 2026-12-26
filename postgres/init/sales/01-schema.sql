@@ -111,7 +111,8 @@ CREATE TABLE app.product (
 );
 
 -- postgres/roles/sales.sql later turns this into the API's login and sets its final privileges.
-CREATE ROLE sales_application NOLOGIN;
+SELECT 'CREATE ROLE sales_application NOLOGIN'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sales_application')\gexec
 GRANT USAGE ON SCHEMA app TO sales_application;
 GRANT SELECT, INSERT, UPDATE, DELETE ON app.customer, app.customerorder, app.orderitem, app.payment, app.receipt, app.salesoutbox TO sales_application;
 GRANT SELECT ON app.product TO sales_application;
