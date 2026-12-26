@@ -30,3 +30,5 @@ Business rule tests:
 - `stock-rules.test.ts`: how Inventory applies a completed sale: all-or-nothing, duplicate lines summed, malformed events rejected, retry after restocking, and the stock movement audit trail.
 
 Tests marked `todo` describe known gaps in the code. They run and report, but do not fail the suite. Remove the `todo` option once the gap is fixed.
+
+CI runs every test in `postgres/` against `postgres:19` in the "PostgreSQL tests" job (`.github/workflows/tests.yml`).
