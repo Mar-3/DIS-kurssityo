@@ -3,26 +3,34 @@
 -- numeric-ID tables when they contain records; reconcile/back up those records first.
 BEGIN;
 CREATE SCHEMA IF NOT EXISTS app;
+CREATE TABLE IF NOT EXISTS app.schemamigrations (
+    version VARCHAR(160) PRIMARY KEY,
+    appliedat TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 DO $$
+DECLARE
+  legacy_table TEXT;
+  has_rows BOOLEAN;
 BEGIN
   IF to_regclass('app.customerorder') IS NOT NULL
      AND NOT EXISTS (
        SELECT 1 FROM information_schema.columns
        WHERE table_schema = 'app' AND table_name = 'customerorder' AND column_name = 'cartid'
      ) THEN
-    IF EXISTS (SELECT 1 FROM app.customerorder LIMIT 1)
-       OR EXISTS (SELECT 1 FROM app.orderitem LIMIT 1)
-       OR EXISTS (SELECT 1 FROM app.payment LIMIT 1)
-       OR EXISTS (SELECT 1 FROM app.receipt LIMIT 1)
-       OR EXISTS (SELECT 1 FROM app.salesoutbox LIMIT 1) THEN
-      RAISE EXCEPTION 'Sales runtime migration stopped: legacy order/payment/receipt data exists; back up and reconcile it before migration.';
-    END IF;
-    DROP TABLE app.salesoutbox;
-    DROP TABLE app.receipt;
-    DROP TABLE app.payment;
-    DROP TABLE app.orderitem;
-    DROP TABLE app.customerorder;
+    -- Older schemas may lack some of these tables.
+    FOREACH legacy_table IN ARRAY ARRAY['customerorder', 'orderitem', 'payment', 'receipt', 'salesoutbox'] LOOP
+      CONTINUE WHEN to_regclass('app.' || legacy_table) IS NULL;
+      EXECUTE format('SELECT EXISTS (SELECT 1 FROM app.%I)', legacy_table) INTO has_rows;
+      IF has_rows THEN
+        RAISE EXCEPTION 'Sales runtime migration stopped: legacy order/payment/receipt data exists; back up and reconcile it before migration.';
+      END IF;
+    END LOOP;
+    DROP TABLE IF EXISTS app.salesoutbox;
+    DROP TABLE IF EXISTS app.receipt;
+    DROP TABLE IF EXISTS app.payment;
+    DROP TABLE IF EXISTS app.orderitem;
+    DROP TABLE IF EXISTS app.customerorder;
   END IF;
 END $$;
 
@@ -104,4 +112,6 @@ CREATE INDEX IF NOT EXISTS salesoutbox_pending_idx ON app.salesoutbox (available
 
 COMMENT ON COLUMN app.customerorder.employeeid IS 'Employees-owned ID; validated from trusted auth context, no cross-database FK.';
 COMMENT ON COLUMN app.orderitem.productid IS 'Inventory-owned product ID; immutable item snapshots remain readable if the catalog changes.';
+
+INSERT INTO app.schemamigrations(version) VALUES ('V20261226_01__wire_sales_runtime') ON CONFLICT DO NOTHING;
 COMMIT;
