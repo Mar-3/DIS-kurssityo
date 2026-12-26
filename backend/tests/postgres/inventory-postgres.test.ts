@@ -32,7 +32,7 @@ before(() => {
 
 beforeEach(async () => {
   if (!url) return;
-  await db.query(`TRUNCATE app.catalogoutbox, app.processedsaleevent, app.stockmovement, app.deliveryreceiptitem, app.deliveryreceipt,
+  await db.query(`TRUNCATE app.catalogoutbox, app.processedsaleevent, app.stockreservation, app.stockmovement, app.deliveryreceiptitem, app.deliveryreceipt,
     app.supplyorderproduct, app.supplyorder, app.productsupplier, app.supplier, app.productlocation, app.location, app.product RESTART IDENTITY`);
 });
 
@@ -197,4 +197,41 @@ test("concurrent checkouts cannot oversell, duplicates apply once, and opposite 
   })));
   assert.equal(await stock(milk.id), 80);
   assert.equal(await stock(bread.id), 79);
+});
+
+test("concurrent reservations never exceed the stock and do not deadlock", { skip }, async () => {
+  const coffee = await createProduct();
+  const bread = await createProduct("5901234123457", "Bread");
+  for (const product of [coffee, bread]) {
+    await service.adjustStock({ productId: product.id, delta: 5, reason: "manual_adjustment", employeeId: EMPLOYEE, idempotencyKey: `stock-${product.id}` });
+  }
+  const now = "2026-01-02T03:00:00.000Z";
+  const expiresAt = "2026-01-02T03:30:00.000Z";
+  const lines = [{ productId: coffee.id, quantity: 1 }, { productId: bread.id, quantity: 1 }];
+  const results = await Promise.all(Array.from({ length: 12 }, (_, index) =>
+    repository.reserveStock({ saleId: `r-${index}`, items: index % 2 ? lines : [...lines].reverse(), now, expiresAt })));
+  assert.equal(results.filter((shortages) => shortages.length === 0).length, 5);
+  assert.equal(await stock(coffee.id), 5);
+
+  const winner = results.findIndex((shortages) => shortages.length === 0);
+  assert.deepEqual(await repository.reserveStock({ saleId: `r-${winner}`, items: lines, now, expiresAt }), [], "an order can renew its own hold");
+  assert.deepEqual(await repository.reserveStock({ saleId: "late", items: [lines[0]!], now, expiresAt }), [{ productId: coffee.id, available: 0 }]);
+  await repository.releaseStock(`r-${winner}`);
+  assert.deepEqual(await repository.reserveStock({ saleId: "late", items: [lines[0]!], now, expiresAt }), []);
+});
+
+test("a completed sale ends its reservation for good, and expired reservations stop counting", { skip }, async () => {
+  const coffee = await createProduct();
+  await service.adjustStock({ productId: coffee.id, delta: 3, reason: "manual_adjustment", employeeId: EMPLOYEE, idempotencyKey: "stock" });
+  const hold = (saleId: string, quantity: number, now: string) => repository.reserveStock({
+    saleId, items: [{ productId: coffee.id, quantity }], now, expiresAt: new Date(Date.parse(now) + 60_000).toISOString(),
+  });
+  const start = "2026-01-02T03:00:00.000Z";
+  assert.deepEqual(await hold("paid", 1, start), []);
+  await repository.applySaleCompleted({ eventId: "e-paid", saleId: "paid", occurredAt: start, items: [{ productId: coffee.id, quantity: 1 }] });
+  assert.deepEqual(await hold("paid", 1, start), [], "a late renewal of an applied sale holds nothing");
+  assert.equal((await db.query("SELECT 1 FROM app.stockreservation")).rowCount, 0);
+  assert.deepEqual(await hold("abandoned", 2, start), []);
+  assert.deepEqual(await hold("next", 2, start), [{ productId: coffee.id, available: 0 }]);
+  assert.deepEqual(await hold("next", 2, "2026-01-02T03:01:00.000Z"), []);
 });

@@ -33,7 +33,7 @@ import { ensureDemoTransactions } from "./modules/inventory/demo-transactions.js
 import { sampleProducts } from "./modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryOutboxRepository, MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
 import type { Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
-import type { InventorySalesPort, StockAvailabilityPort } from "./modules/sales/application/ports.js";
+import type { InventorySalesPort, StockReservationPort } from "./modules/sales/application/ports.js";
 import type { WarehouseReceiptSummary } from "./modules/inventory/domain/models.js";
 
 const config = loadConfig();
@@ -133,12 +133,20 @@ const salesOutbox = salesDatabase ? new PostgresOutboxRepository(salesDatabase) 
 const inventorySalesPort: InventorySalesPort = {
   publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined),
 };
-// Checkout reads stock through this port, never from the Inventory database directly.
-const stockAvailability: StockAvailabilityPort = {
-  async availableQuantities(productIds) {
-    const products = await Promise.all(productIds.map((id) => inventoryRepository.findProductById(id)));
-    return new Map(products.flatMap((product) => (product ? [[product.id, product.stockQuantity] as const] : [])));
+// How long an unpaid order keeps its stock. Starting a payment renews the hold.
+const STOCK_HOLD_MS = 30 * 60_000;
+const logReservationFailure = (error: unknown): never => {
+  logger.warn({ reason: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Stock reservation failed; the sale continues without it");
+  throw error;
+};
+const stockReservations: StockReservationPort = {
+  reserve(orderId, items) {
+    const now = Date.now();
+    return inventoryRepository.reserveStock({
+      saleId: orderId, items, now: new Date(now).toISOString(), expiresAt: new Date(now + STOCK_HOLD_MS).toISOString(),
+    }).catch(logReservationFailure);
   },
+  release: (orderId) => inventoryRepository.releaseStock(orderId).catch(logReservationFailure),
 };
 const sampleInventoryProducts = createDemoProducts(new Date().toISOString());
 if (!inventoryDatabase) {
@@ -215,7 +223,7 @@ const app = createApp({
       } : {}),
       outboxRepository: salesOutbox,
       inventorySalesPort,
-      stockAvailability,
+      stockReservations,
     }),
   },
 });

@@ -81,9 +81,11 @@ export interface InventorySalesPort {
   publish(event: SaleCompletedEvent): Promise<void>;
 }
 
-/** Current Inventory stock per product ID. Rejects when Inventory cannot answer. */
-export interface StockAvailabilityPort {
-  availableQuantities(productIds: readonly Id[]): Promise<ReadonlyMap<Id, number>>;
+/** Holds Inventory stock for unpaid orders. Methods reject when Inventory cannot answer. */
+export interface StockReservationPort {
+  /** Holds every line or none, renewing an earlier hold of the same order. Returns what is short; empty means held. */
+  reserve(orderId: Id, lines: ReadonlyArray<{ productId: Id; quantity: number }>): Promise<ReadonlyArray<{ productId: Id; available: number }>>;
+  release(orderId: Id): Promise<void>;
 }
 
 export interface IdGenerator {

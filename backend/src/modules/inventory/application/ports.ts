@@ -22,6 +22,18 @@ import type {
   WarehouseReceiptSummary,
 } from "../domain/models.js";
 
+export interface StockReservationInput {
+  readonly saleId: string;
+  readonly items: readonly { readonly productId: string; readonly quantity: number }[];
+  readonly now: string;
+  readonly expiresAt: string;
+}
+
+export interface StockShortage {
+  readonly productId: string;
+  readonly available: number;
+}
+
 export interface InventoryRepository {
   createProduct(product: Product): Promise<Product>;
   findProductById(id: string): Promise<Product | null>;
@@ -61,6 +73,13 @@ export interface InventoryRepository {
   findDeliveryReceiptByIdempotencyKey(key: string): Promise<DeliveryReceipt | null>;
   listDeliveryReceipts(): Promise<readonly DeliveryReceipt[]>;
   listStockMovements(productId: string): Promise<readonly StockMovement[]>;
+  /**
+   * Holds stock for one unpaid sale, replacing any hold it already has. All or nothing: returns
+   * the shortages, or an empty list when everything is held. Does nothing for a sale already applied.
+   */
+  reserveStock(input: StockReservationInput): Promise<readonly StockShortage[]>;
+  releaseStock(saleId: string): Promise<void>;
+  /** Deducts a paid sale from stock and ends its reservation. */
   applySaleCompleted(input: {
     readonly eventId: string;
     readonly saleId: string;

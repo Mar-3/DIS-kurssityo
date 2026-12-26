@@ -12,6 +12,7 @@ import { assertValidPrice } from "../domain/money.js";
 import type { Id, Payment, PaymentStatus, Receipt } from "../domain/models.js";
 import type { CardPaymentProvider, Clock, IdGenerator, OrderRepository, PaymentRepository } from "./ports.js";
 import { SaleCompletionService } from "./sale-completion.service.js";
+import { StockHold } from "./stock-hold.js";
 
 export class PaymentService {
   constructor(
@@ -21,6 +22,7 @@ export class PaymentService {
     private readonly clock: Clock,
     private readonly completion: SaleCompletionService,
     private readonly cardProvider?: CardPaymentProvider,
+    private readonly stock: StockHold = new StockHold(),
   ) {}
 
   async confirmCash(
@@ -29,6 +31,7 @@ export class PaymentService {
     idempotencyKey: string,
   ): Promise<{ payment: Payment; receipt: Receipt }> {
     assertValidPrice(amountReceivedMinor);
+    await this.renewStockHold(orderId, idempotencyKey);
     const { payment, sale } = await this.completion.atomically(orderId, async (repositories) => {
       const order = await repositories.orders.findById(orderId);
       if (!order) throw new OrderNotFoundError(orderId);
@@ -77,6 +80,7 @@ export class PaymentService {
   async beginCard(orderId: Id, idempotencyKey: string): Promise<Payment> {
     const provider = this.cardProvider;
     if (!provider) throw new PaymentProviderUnavailableError();
+    await this.renewStockHold(orderId, idempotencyKey);
     const attempt = await this.completion.atomically(orderId, async (repositories) => {
       const order = await repositories.orders.findById(orderId);
       if (!order) throw new OrderNotFoundError(orderId);
@@ -136,6 +140,14 @@ export class PaymentService {
       if (isFinal(current.status)) throw new PaymentAlreadyFinalError(current.orderId);
       return { ...current, status, updatedAt: this.clock.now().toISOString() };
     });
+  }
+
+  /** A hold may have expired since checkout, so a new payment needs its stock again. Retries of a recorded payment do not. */
+  private async renewStockHold(orderId: Id, idempotencyKey: string): Promise<void> {
+    const order = await this.orders.findById(orderId);
+    if (order?.status !== "pending_payment") return;
+    if (await this.payments.findByIdempotencyKey(order.employeeId, idempotencyKey)) return;
+    await this.stock.hold(orderId, order.items);
   }
 
   /** Applies a change to the latest payment under the order lock, and completes the sale if it succeeded. */

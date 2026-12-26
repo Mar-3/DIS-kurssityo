@@ -126,6 +126,13 @@ erDiagram
         JSONB result "NOT NULL DEFAULT empty object"
     }
 
+    stockreservation {
+        VARCHAR_200 saleid PK "Sales order ID NO FK"
+        BIGINT productid PK, FK
+        BIGINT quantity "NOT NULL CHECK > 0"
+        TIMESTAMPTZ expiresat "NOT NULL; indexed after productid"
+    }
+
     catalogoutbox {
         UUID eventid PK
         BIGINT productid FK "NOT NULL"
@@ -156,5 +163,6 @@ erDiagram
 
     product ||--o{ stockmovement : "has movements"
     location o|--o{ stockmovement : "records"
+    product ||--o{ stockreservation : "held for orders"
     product ||--o{ catalogoutbox : "publishes changes"
 

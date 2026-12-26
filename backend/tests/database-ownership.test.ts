@@ -17,13 +17,13 @@ test('fresh database initialization allocates only module-owned tables', () => {
   assert.deepEqual(ownedTables(employees), ['role', 'employee', 'useraccount', 'rolepermissionlink', 'auditrecord']);
   assert.deepEqual(ownedTables(inventory), [
     'product', 'location', 'productlocation', 'supplier', 'productsupplier', 'supplyorder', 'supplyorderproduct', 'deliveryreceipt',
-    'deliveryreceiptitem', 'stockmovement', 'processedsaleevent', 'catalogoutbox',
+    'deliveryreceiptitem', 'stockmovement', 'processedsaleevent', 'stockreservation', 'catalogoutbox',
   ]);
   assert.deepEqual(ownedTables(sales), ['customer', 'customerorder', 'orderitem', 'payment', 'receipt', 'salesoutbox', 'product']);
 
   assert.deepEqual(references(employees).sort(), ['employee', 'employee', 'role', 'role'].sort());
   assert.deepEqual(references(inventory).sort(), [
-    'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product',
+    'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product', 'product',
     'supplier', 'supplier', 'supplier', 'supplyorder', 'supplyorder', 'supplyorderproduct',
   ].sort());
   assert.deepEqual(references(sales).sort(), ['customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());

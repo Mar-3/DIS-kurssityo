@@ -3,15 +3,15 @@ import {
   CartExpiredError,
   CartNotEditableError,
   EmptyCartError,
-  InsufficientStockError,
   IdempotencyConflictError,
   ProductInactiveError,
   PriceChangedError,
 } from "../domain/errors.js";
 import { calculateCartTotal, calculateLineTotal } from "../domain/money.js";
 import type { CustomerOrder, Id, OrderItem } from "../domain/models.js";
-import type { CartRepository, Clock, IdGenerator, OrderRepository, StockAvailabilityPort } from "./ports.js";
+import type { CartRepository, Clock, IdGenerator, OrderRepository } from "./ports.js";
 import { ProductLookupService } from "./product-lookup.service.js";
+import { StockHold } from "./stock-hold.js";
 
 export interface CheckoutRequest {
   cartId: Id;
@@ -27,7 +27,7 @@ export class CheckoutService {
     private readonly products: ProductLookupService,
     private readonly ids: IdGenerator,
     private readonly clock: Clock,
-    private readonly stock?: StockAvailabilityPort,
+    private readonly stock: StockHold = new StockHold(),
   ) {}
 
   async checkout(input: CheckoutRequest): Promise<CustomerOrder> {
@@ -70,9 +70,6 @@ export class CheckoutService {
       refreshed.push({ item, current });
     }
     if (changes.length > 0) throw new PriceChangedError(changes);
-    await this.requireStock(refreshed.map(({ item, current }) => ({
-      productId: current.productId, productName: current.name, quantity: item.quantity,
-    })));
 
     const orderId = this.ids.nextId();
     const items: OrderItem[] = refreshed.map(({ item, current }) => ({
@@ -108,19 +105,15 @@ export class CheckoutService {
       createdAt: now,
     };
 
-    await this.orders.create(order);
+    await this.stock.hold(orderId, items);
+    try {
+      await this.orders.create(order);
+    } catch (error) {
+      await this.stock.release(orderId);
+      throw error;
+    }
     await this.carts.save({ ...cart, status: "checked_out", updatedAt: now });
     return cloneOrder(order);
-  }
-
-  /** Checks stock without reserving it. If Inventory is unreachable the sale continues, as the design requires. */
-  private async requireStock(lines: ReadonlyArray<{ productId: Id; productName: string; quantity: number }>): Promise<void> {
-    const available = await this.stock?.availableQuantities(lines.map((line) => line.productId)).catch(() => undefined);
-    if (!available) return;
-    const shortages = lines
-      .map((line) => ({ ...line, available: available.get(line.productId) ?? 0 }))
-      .filter((line) => line.available < line.quantity);
-    if (shortages.length > 0) throw new InsufficientStockError(shortages);
   }
 
   async get(orderId: Id): Promise<CustomerOrder | null> {

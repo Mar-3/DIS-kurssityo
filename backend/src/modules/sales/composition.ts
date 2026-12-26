@@ -10,7 +10,7 @@ import type {
   ProductCatalogRepository,
   ReceiptRepository,
   SaleTransaction,
-  StockAvailabilityPort,
+  StockReservationPort,
 } from "./application/ports.js";
 import { CartService } from "./application/cart.service.js";
 import { CheckoutService } from "./application/checkout.service.js";
@@ -18,6 +18,7 @@ import { PaymentService } from "./application/payment.service.js";
 import { ProductLookupService } from "./application/product-lookup.service.js";
 import { ReceiptService } from "./application/receipt.service.js";
 import { SaleCompletionService } from "./application/sale-completion.service.js";
+import { StockHold } from "./application/stock-hold.js";
 import {
   MemoryCardPaymentProvider,
   MemoryCartRepository,
@@ -43,7 +44,7 @@ export interface SalesModuleOptions {
   inventorySalesPort?: InventorySalesPort;
   /** Must cover the same storage as the repositories above; defaults to an in-process lock. */
   saleTransaction?: SaleTransaction;
-  stockAvailability?: StockAvailabilityPort;
+  stockReservations?: StockReservationPort;
 }
 
 export function createSalesModule(options: SalesModuleOptions = {}) {
@@ -58,12 +59,13 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const cardPaymentProvider = options.cardPaymentProvider ?? new MemoryCardPaymentProvider();
   const productLookup = new ProductLookupService(productCatalog);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
-  const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock, options.stockAvailability);
+  const stockHold = new StockHold(options.stockReservations);
+  const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock, stockHold);
   const saleTransaction = options.saleTransaction ?? new MemorySaleTransaction({
     orders: orderRepository, payments: paymentRepository, receipts: receiptRepository, outbox: outboxRepository,
   });
   const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock, options.inventorySalesPort, saleTransaction);
-  const payments = new PaymentService(orderRepository, paymentRepository, ids, clock, completion, cardPaymentProvider);
+  const payments = new PaymentService(orderRepository, paymentRepository, ids, clock, completion, cardPaymentProvider, stockHold);
   const receipts = new ReceiptService(orderRepository, receiptRepository);
 
   return {

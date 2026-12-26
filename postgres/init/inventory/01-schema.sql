@@ -137,6 +137,17 @@ CREATE TABLE app.processedsaleevent (
     result JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
+-- Stock held for unpaid Sales orders. stockquantity stays the physical count; expired rows no longer count.
+CREATE TABLE app.stockreservation (
+    saleid VARCHAR(200) NOT NULL,
+    productid BIGINT NOT NULL REFERENCES app.product(id) ON DELETE RESTRICT,
+    quantity BIGINT NOT NULL CHECK (quantity > 0),
+    expiresat TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (saleid, productid)
+);
+CREATE INDEX stockreservation_product_idx ON app.stockreservation (productid, expiresat);
+CREATE INDEX processedsaleevent_sale_idx ON app.processedsaleevent (saleid);
+
 CREATE TABLE app.catalogoutbox (
     eventid UUID PRIMARY KEY,
     productid BIGINT NOT NULL REFERENCES app.product(id) ON DELETE RESTRICT,

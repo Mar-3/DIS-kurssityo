@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ConflictError, NotFoundError, ValidationError } from "../../../../shared/errors/app-error.js";
 import { pgConstraint, pgErrorCode, type PostgresDatabase, type SqlClient } from "../../../../shared/database/postgres.js";
-import type { InventoryRepository } from "../../application/ports.js";
+import type { InventoryRepository, StockReservationInput, StockShortage } from "../../application/ports.js";
 import { toCatalogProductChangedEvent } from "../../contracts/events.js";
 import type {
   DeliveryReceipt,
@@ -590,6 +590,47 @@ export class PostgresInventoryRepository implements InventoryRepository {
 
   // ------------------------------------------------------------- sale events
 
+  async reserveStock(input: StockReservationInput): Promise<readonly StockShortage[]> {
+    const quantities = new Map<string, number>();
+    for (const item of input.items) quantities.set(item.productId, (quantities.get(item.productId) ?? 0) + item.quantity);
+    return this.db.transaction(async (client) => {
+      // The product locks make reservations and sales of the same product take turns.
+      const products = await lockProducts(client, [...quantities.keys()].filter((id) => dbId(id)));
+      const applied = await client.query("SELECT 1 FROM app.processedsaleevent WHERE saleid = $1 LIMIT 1", [input.saleId]);
+      if (applied.rowCount) return [];
+
+      const productIds = [...products.keys()];
+      const held = await client.query(
+        `SELECT productid, sum(quantity) AS quantity FROM app.stockreservation
+          WHERE productid = ANY($1::bigint[]) AND saleid <> $2 AND expiresat > $3 GROUP BY productid`,
+        [productIds, input.saleId, input.now],
+      );
+      const heldByOthers = new Map(held.rows.map((row: Row) => [String(row.productid), Number(row.quantity)]));
+      const shortages: StockShortage[] = [];
+      for (const [productId, quantity] of quantities) {
+        const available = Math.max(0, Number(products.get(productId)?.stockquantity ?? 0) - (heldByOthers.get(productId) ?? 0));
+        if (available < quantity) shortages.push({ productId, available });
+      }
+      if (shortages.length) return shortages;
+
+      await client.query(
+        "DELETE FROM app.stockreservation WHERE saleid = $1 OR (productid = ANY($2::bigint[]) AND expiresat <= $3)",
+        [input.saleId, productIds, input.now],
+      );
+      for (const [productId, quantity] of quantities) {
+        await client.query(
+          "INSERT INTO app.stockreservation (saleid, productid, quantity, expiresat) VALUES ($1, $2, $3, $4)",
+          [input.saleId, productId, quantity, input.expiresAt],
+        );
+      }
+      return [];
+    });
+  }
+
+  async releaseStock(saleId: string): Promise<void> {
+    await this.db.transaction((client) => client.query("DELETE FROM app.stockreservation WHERE saleid = $1", [saleId]));
+  }
+
   async applySaleCompleted(input: {
     readonly eventId: string;
     readonly saleId: string;
@@ -636,6 +677,7 @@ export class PostgresInventoryRepository implements InventoryRepository {
         );
         movements.push(mapMovement(movement.rows[0]!));
       }
+      await client.query("DELETE FROM app.stockreservation WHERE saleid = $1", [input.saleId]);
       await client.query("UPDATE app.processedsaleevent SET result = $2 WHERE eventid = $1", [input.eventId, JSON.stringify({ movementIds: movements.map((m) => m.id) })]);
       return { replayed: false, movements };
     });

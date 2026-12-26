@@ -387,17 +387,95 @@ test("the outbox dispatcher keeps retrying a sale until Inventory accepts it", a
   assert.deepEqual(applied, [`sale-completed-${order.id}`]);
 });
 
-test("checkout refuses more than the stock and keeps the cart open, but continues when Inventory is down", async () => {
+/** Two tills sharing one real in-memory Inventory with the given coffee stock. */
+async function reservationFixture(coffeeStock: number) {
+  const inventory = new InMemoryInventoryRepository();
+  const at = NOW.toISOString();
+  await inventory.createProduct({
+    id: "product-1", name: "Coffee", ean: COFFEE, active: true, pricing: calculatePricing(100, 649, "EUR", at),
+    stockQuantity: coffeeStock, reorderLevel: 0, locationIds: [], createdAt: at, updatedAt: at, version: 1,
+  });
+  const consumer = new SaleCompletedConsumer(inventory);
+  let time = NOW.getTime();
   let up = true;
-  const sales = createSalesModule({ stockAvailability: { async availableQuantities() {
-    if (!up) throw new Error("Inventory database unavailable");
-    return new Map([["product-1", 1]]);
-  } } });
-  const cart = await sales.carts.create();
-  await sales.carts.addItem(cart.id, COFFEE, 2);
-  const request = { cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "o" };
-  await assert.rejects(sales.checkout.checkout(request), InsufficientStockError);
-  assert.equal((await sales.carts.get(cart.id)).status, "open");
-  up = false;
-  assert.equal((await sales.checkout.checkout(request)).status, "pending_payment");
+  const sales = createSalesModule({
+    clock: { now: () => new Date(time) },
+    inventorySalesPort: { publish: async (event) => { await consumer.consume(event); } },
+    stockReservations: {
+      async reserve(saleId, items) {
+        if (!up) throw new Error("Inventory database unavailable");
+        return inventory.reserveStock({ saleId, items, now: new Date(time).toISOString(), expiresAt: new Date(time + 60_000).toISOString() });
+      },
+      release: (saleId) => inventory.releaseStock(saleId),
+    },
+  });
+  return {
+    ...sales,
+    stock: async () => (await inventory.findProductById("product-1"))!.stockQuantity,
+    advanceTime(milliseconds: number) { time += milliseconds; },
+    setInventoryUp(value: boolean) { up = value; },
+    async cart(quantity: number) {
+      const cart = await sales.carts.create();
+      await sales.carts.addItem(cart.id, COFFEE, quantity);
+      return { cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: cart.id };
+    },
+  };
+}
+
+test("two tills cannot both check out the last item; the loser keeps an open cart", async () => {
+  const sales = await reservationFixture(1);
+  const requests = [await sales.cart(1), await sales.cart(1)];
+  const results = await Promise.allSettled(requests.map((request) => sales.checkout.checkout(request)));
+  assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+  const loser = results.findIndex((result) => result.status === "rejected");
+  assert.ok((results[loser] as PromiseRejectedResult).reason instanceof InsufficientStockError);
+  assert.equal((await sales.carts.get(requests[loser]!.cartId)).status, "open");
+  assert.equal(await sales.stock(), 1, "a reservation does not change the physical stock");
+});
+
+test("a paid order uses up its own reservation", async () => {
+  const sales = await reservationFixture(3);
+  const order = await sales.checkout.checkout(await sales.cart(2));
+  await sales.payments.confirmCash(order.id, 5000, "cash");
+  assert.equal(await sales.stock(), 1);
+  await sales.checkout.checkout(await sales.cart(1));
+  await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
+});
+
+test("an expired reservation frees the stock, and the late order cannot be paid for it", async () => {
+  const sales = await reservationFixture(1);
+  const late = await sales.checkout.checkout(await sales.cart(1));
+  sales.advanceTime(60_000);
+  const second = await sales.checkout.checkout(await sales.cart(1));
+  await assert.rejects(sales.payments.confirmCash(late.id, 5000, "late"), InsufficientStockError);
+  await assert.rejects(sales.payments.beginCard(late.id, "late-card"), InsufficientStockError);
+  assert.equal((await sales.paymentRepository.findByOrderId(late.id)).length, 0);
+  await sales.payments.confirmCash(second.id, 5000, "second");
+  assert.equal(await sales.stock(), 0);
+});
+
+test("an expired order can still be paid while the stock is there, and its retry replays", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  sales.advanceTime(60_000);
+  const paid = await sales.payments.confirmCash(order.id, 5000, "cash");
+  assert.deepEqual(await sales.payments.confirmCash(order.id, 5000, "cash"), paid);
+  assert.equal(await sales.stock(), 0);
+});
+
+test("a failed order save releases the reservation", async () => {
+  const sales = await reservationFixture(1);
+  const create = sales.orderRepository.create.bind(sales.orderRepository);
+  sales.orderRepository.create = async () => { throw new Error("Sales database unavailable"); };
+  const request = await sales.cart(1);
+  await assert.rejects(sales.checkout.checkout(request), /Sales database unavailable/);
+  sales.orderRepository.create = create;
+  await sales.checkout.checkout(await sales.cart(1));
+});
+
+test("checkout and payment continue without a reservation when Inventory is down", async () => {
+  const sales = await reservationFixture(1);
+  sales.setInventoryUp(false);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  assert.equal((await sales.payments.confirmCash(order.id, 5000, "cash")).payment.status, "succeeded");
 });
