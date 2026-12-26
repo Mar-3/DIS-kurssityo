@@ -38,6 +38,8 @@ services:
       HOST: 0.0.0.0
       PORT: 3001
       EMPLOYEES_DEMO_MODE: "true"
+      # Must stay the same across restarts, or stored sessions stop working.
+      SESSION_SECRET: ${SESSION_SECRET:-dev_session_secret_for_local_use_only}
       # Logins limited to what the API needs (postgres/roles), not the databases' superusers.
       EMPLOYEES_DATABASE_URL: postgresql://employees_application:${EMPLOYEES_APP_PASSWORD:-dev_employees_app_only}@employees:5432/${EMPLOYEES_DB_NAME:-db1}
       INVENTORY_DATABASE_URL: postgresql://inventory_application:${INVENTORY_APP_PASSWORD:-dev_inventory_app_only}@inventory:5432/${INVENTORY_DB_NAME:-db2}

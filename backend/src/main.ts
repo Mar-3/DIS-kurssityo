@@ -3,6 +3,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config/env.js";
 import { createConsoleLogger } from "./shared/logging/logger.js";
 import { InMemorySessionStore } from "./shared/auth/session-store.js";
+import { PostgresSessionStore } from "./shared/auth/postgres-session-store.js";
 import { SessionService } from "./shared/auth/session-service.js";
 import { authenticate } from "./http/middleware/authenticate.js";
 import { requirePermissions, requireRoles } from "./http/middleware/authorize.js";
@@ -19,6 +20,7 @@ import {
   createSalesModule,
   createSalesRouter,
   checkCatalogReplication,
+  PostgresCartRepository,
   PostgresOrderRepository,
   PostgresPaymentRepository,
   PostgresProductCatalogRepository,
@@ -42,13 +44,11 @@ import type { WarehouseReceiptSummary } from "./modules/inventory/domain/models.
 
 const config = loadConfig();
 if (config.environment === "production") {
-  throw new Error("Production startup is disabled until a persistent PostgreSQL session store is configured.");
+  throw new Error("Production startup is not enabled for this project yet.");
 }
 
 const logger = createConsoleLogger(config.environment);
-const sessionStore = new InMemorySessionStore();
 // TODO(E-21/E-22): Revoke active sessions when an account is disabled.
-// Session storage and shopping carts remain in-memory for this development prototype.
 // TODO: Add PostgreSQL integration tests for module-owned migrations, repository constraints and identity sequences, correct seed placement, data preservation, and restart/retry recovery across module boundaries.
 const employeesDatabase = config.databases.employees
   ? new PostgresDatabase(config.databases.employees, "bean-counter-employees")
@@ -58,6 +58,7 @@ const employeeRepository = employeesDatabase
   : new InMemoryEmployeeRepository();
 if (employeesDatabase) {
   await employeesDatabase.checkHealth();
+  await requireTable(employeesDatabase, "app.session", "postgres/migrations/employees/V20261226_20__sessions.sql");
   if (config.environment === "development" && process.env.EMPLOYEES_DEMO_MODE === "true") {
     await (employeeRepository as PostgresEmployeeRepository).ensureDemoAccounts(hashDemoPassword);
   }
@@ -71,6 +72,7 @@ const authResolver = {
     return null;
   },
 };
+const sessionStore = employeesDatabase ? new PostgresSessionStore(employeesDatabase) : new InMemorySessionStore();
 const sessions = new SessionService(sessionStore, authResolver, config);
 const moduleContext: ModuleContext = {
   config,
@@ -85,7 +87,10 @@ const moduleContext: ModuleContext = {
 const inventoryDatabase = config.databases.inventory ? new PostgresDatabase(config.databases.inventory, "bean-counter-inventory") : undefined;
 const inventoryRepository: InventoryRepository = inventoryDatabase ? new PostgresInventoryRepository(inventoryDatabase) : new InMemoryInventoryRepository();
 const salesDatabase = config.databases.sales ? new PostgresDatabase(config.databases.sales, "bean-counter-sales") : undefined;
-if (salesDatabase) await salesDatabase.checkHealth();
+if (salesDatabase) {
+  await salesDatabase.checkHealth();
+  await requireTable(salesDatabase, "app.cart", "postgres/migrations/sales/V20261226_20__carts.sql");
+}
 const salesCatalog = salesDatabase
   ? new PostgresProductCatalogRepository(salesDatabase)
   : new MemoryProductCatalogRepository(inventoryDatabase ? [] : sampleProducts);
@@ -212,11 +217,7 @@ if (!inventoryDatabase) {
     process.exit(1);
   }
   // Without this table every stock deduction would fail after the customer has paid.
-  const reservations = await inventoryDatabase.query("SELECT to_regclass('app.stockreservation') IS NOT NULL AS present");
-  if (!reservations.rows[0]?.present) {
-    logger.error({ migration: "postgres/migrations/inventory/V20261226_01__stock_reservations.sql" }, "The Inventory database is missing a migration; apply it and start again");
-    process.exit(1);
-  }
+  await requireTable(inventoryDatabase, "app.stockreservation", "postgres/migrations/inventory/V20261226_01__stock_reservations.sql");
 }
 if (config.environment === "development") {
   const inventoryProducts = await inventoryRepository.listProducts({});
@@ -241,6 +242,7 @@ const salesModule = createSalesModule({
   productCatalog: salesCatalog,
   receiptRepository: salesReceipts,
   ...(salesDatabase ? {
+    cartRepository: new PostgresCartRepository(salesDatabase),
     orderRepository: new PostgresOrderRepository(salesDatabase),
     paymentRepository: new PostgresPaymentRepository(salesDatabase),
     saleTransaction: new PostgresSaleTransaction(salesDatabase),
@@ -309,4 +311,12 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       void salesDatabase?.close();
     });
   });
+}
+
+/** Stops the API at startup, with the migration to apply, instead of failing on later requests. */
+async function requireTable(database: PostgresDatabase, table: string, migration: string): Promise<void> {
+  const result = await database.query("SELECT to_regclass($1) IS NOT NULL AS present", [table]);
+  if (result.rows[0]?.present) return;
+  logger.error({ migration }, "A database is missing a migration; apply it and start again");
+  process.exit(1);
 }
