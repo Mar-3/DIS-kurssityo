@@ -25,6 +25,18 @@ The Sales payment transaction and outbox have opt-in tests in `postgres/sales-po
 
 `postgres/database-timeouts.test.ts` checks the adapter's deadlines, including a commit that waits for a missing synchronous standby. It uses `SALES_TEST_DATABASE_URL`, needs a superuser, and changes `synchronous_standby_names` on that server while it runs, so use a throwaway server.
 
+`postgres/database-migrations.test.ts` and `postgres/server-on-postgres.test.ts` test the database setup itself. They need `SETUP_TEST_DATABASE_URL`, a **superuser** URL of a disposable server, and `psql` 15 or newer on the path. They create databases named `setup_test_*` and drop exactly those afterwards. They also run `postgres/roles/setup.sh`, which gives the `*_application` logins of that server new passwords.
+
+- `database-migrations.test.ts` upgrades every earlier schema (`postgres/legacy-schemas/`, copied from git history) with the files it finds in `postgres/migrations`. It compares the result with a fresh database, runs the files twice, and checks that rows, IDs and identity sequences survive and that guarded migrations stop on bad data. A new migration is covered automatically, but it must have the same effect as the change in `postgres/init`.
+- `server-on-postgres.test.ts` starts the real server with the limited logins, on fresh and on upgraded databases, and uses every kind of write. It also kills the server during an Inventory outage and checks that the paid sale is deducted exactly once. A new kind of write belongs in `exerciseApi`, so that a missing privilege is noticed.
+
+```sh
+# from backend/, with the throwaway server above
+SETUP_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/postgres npm run test:postgres
+```
+
+Logical replication between two servers, and the streaming standbys, are not covered by automated tests.
+
 Database ownership boundary checks live in `database-ownership.test.ts`. They inspect the module initialization SQL, Compose mounts, and gated migration scripts without requiring PostgreSQL. They do not replace live schema, data, sequence, or replication verification.
 
 Employee/shared-auth and cross-module HTTP flows live in `employees-module.test.ts`, including the end-to-end catalog update, checkout, payment, stock deduction, and replay case.
