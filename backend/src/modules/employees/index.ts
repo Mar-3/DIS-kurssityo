@@ -135,6 +135,11 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
       response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Valid employee details are required." } });
       return;
     }
+    // Otherwise anyone who manages employees could give themselves full access.
+    if (role === "database_administrator" && !request.auth?.roles.includes("database_administrator")) {
+      response.status(403).json({ error: { code: "FORBIDDEN", message: "Only a database administrator can create an administrator account." } });
+      return;
+    }
     try {
       const employee = await dependencies.employees.createEmployee({
         username: (username as string).trim(),

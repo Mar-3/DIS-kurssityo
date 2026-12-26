@@ -287,7 +287,7 @@ test("only administrators can read the audit log", async () => {
   });
 });
 
-test("a sales manager cannot create an administrator account", { todo: "Known gap: managers can currently grant any role, including database_administrator." }, async () => {
+test("a sales manager cannot create an administrator account", async () => {
   await withEmployeesApp(async ({ baseUrl, cookieFor }) => {
     const response = await postJson(`${baseUrl}/api/employees/employees`, {
       firstName: "Sneaky", lastName: "Admin", email: "sneaky@example.test", username: "sneaky", password: "long-enough", role: "Database Administrator",
