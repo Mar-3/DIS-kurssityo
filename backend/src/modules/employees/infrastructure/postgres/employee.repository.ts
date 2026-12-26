@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { pgConstraint, pgErrorCode, type PostgresDatabase } from "../../../../shared/database/postgres.js";
 import { EmployeeConflictError } from "../../application/ports.js";
 import type {
+  AuditLogEntry,
   CreatedEmployee,
   EmployeeAuditEvent,
   EmployeeAuditRepository,
@@ -11,6 +12,7 @@ import type {
   EmployeeSummary,
   NewEmployeeRecord,
 } from "../../application/ports.js";
+import type { AuditEvent } from "../../../../shared/contracts/audit-event.js";
 import type { EmployeeRole } from "../../../../shared/types/identifiers.js";
 
 type Row = Record<string, unknown>;
@@ -99,21 +101,36 @@ export class PostgresEmployeeRepository implements EmployeeRepository, EmployeeA
     );
   }
 
-  async listRecent(limit: number): Promise<readonly EmployeeAuditEvent[]> {
+  async record(event: AuditEvent): Promise<void> {
+    await this.db.query(
+      `INSERT INTO app.auditrecord
+         (eventid, actoremployeeid, action, resourcetype, resourceid, occurredat, requestid, outcome, summary)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       ON CONFLICT (eventid) DO NOTHING`,
+      [event.eventId, event.actorEmployeeId.replace(/^employee-/, ""), event.action.slice(0, 120), event.resourceType.slice(0, 80),
+       event.resourceId.slice(0, 200), event.occurredAt, event.requestId, event.outcome ?? "success", JSON.stringify(event.summary)],
+    );
+  }
+
+  async listRecent(limit: number): Promise<readonly AuditLogEntry[]> {
     const result = await this.db.query(
-      `SELECT action, summary, outcome, occurredat, actoremployeeid
-       FROM app.auditrecord ORDER BY occurredat DESC, id DESC LIMIT $1`,
+      `SELECT a.action, a.summary, a.outcome, a.occurredat, a.actoremployeeid, a.resourcetype, a.resourceid, u.username AS actorusername
+       FROM app.auditrecord a LEFT JOIN app.useraccount u ON u.employeeid = a.actoremployeeid
+       ORDER BY a.occurredat DESC, a.id DESC LIMIT $1`,
       [Math.max(0, Math.min(500, Math.floor(limit)))],
     );
     return result.rows.map((row: Row) => {
       const summary = typeof row.summary === "string" ? JSON.parse(row.summary) as Row : row.summary as Row;
       const actorId = row.actoremployeeid == null ? null : Number(row.actoremployeeid);
+      const username = summary?.username ?? row.actorusername;
       return {
-        action: row.action as EmployeeAuditEvent["action"],
-        ...(typeof summary?.username === "string" ? { username: summary.username } : {}),
+        action: String(row.action),
+        ...(typeof username === "string" ? { username } : {}),
         ...(actorId === null ? {} : { actorUserId: `employee-${actorId}` }),
         success: row.outcome === "success",
         occurredAt: row.occurredat instanceof Date ? row.occurredat.toISOString() : String(row.occurredat),
+        resourceType: String(row.resourcetype),
+        resourceId: String(row.resourceid),
       };
     });
   }

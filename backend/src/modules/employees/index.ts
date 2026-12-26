@@ -174,6 +174,8 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
         username: event.username,
         actor_user_id: event.actorUserId,
         success: event.success,
+        resource_type: event.resourceType,
+        resource_id: event.resourceId,
         created_at: event.occurredAt,
       })) });
     } catch (error) {
@@ -185,6 +187,7 @@ export function createEmployeesRouter(context: ModuleContext, dependencies: Empl
 
 export { EmployeeConflictError };
 export type {
+  AuditLogEntry,
   CreatedEmployee,
   EmployeeAuditEvent,
   EmployeeAuditRepository,

@@ -37,6 +37,7 @@ import { sampleProducts } from "./modules/sales/infrastructure/memory/fixtures.j
 import { MemoryOutboxRepository, MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
 import type { Product as SalesProduct, Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
 import type { InventorySalesPort, StockReservationPort } from "./modules/sales/application/ports.js";
+import type { AuditRecorder } from "./shared/contracts/audit-event.js";
 import type { WarehouseReceiptSummary } from "./modules/inventory/domain/models.js";
 
 const config = loadConfig();
@@ -106,7 +107,18 @@ const toCustomerPurchase = async (receipt: SalesReceipt): Promise<WarehouseRecei
   totalMinor: receipt.totalMinor,
   currency: receipt.currency,
 });
+// Inventory and Sales write to the audit log that Employees owns. If that fails, the whole event goes to the server log.
+const auditRecorder: AuditRecorder = {
+  async record(event) {
+    try {
+      await employeeRepository.record(event);
+    } catch (error) {
+      logger.error({ event, reason: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Audit event could not be stored");
+    }
+  },
+};
 const inventoryModule = createInventoryModule(moduleContext, {
+  auditRecorder,
   repository: inventoryRepository,
   salesReceiptReader: {
     async listCustomerPurchaseReceipts() {
@@ -241,6 +253,7 @@ const app = createApp({
       outboxRepository: salesOutbox,
       inventorySalesPort,
       stockReservations,
+      auditRecorder,
       ...(salesDatabase && inventoryDatabase ? { catalogSource } : {}),
     }),
   },

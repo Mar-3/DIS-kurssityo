@@ -1,3 +1,4 @@
+import type { AuditRecorder } from "../../../shared/contracts/audit-event.js";
 import type { EmployeeRole } from "../../../shared/types/identifiers.js";
 
 /** Employee/account data needed internally for credential verification. Never return this from HTTP routes. */
@@ -73,9 +74,17 @@ export interface EmployeeAuditEvent {
   readonly occurredAt: string;
 }
 
-export interface EmployeeAuditRepository {
+/** An audit log row: an Employees event, or one that Inventory or Sales recorded. */
+export interface AuditLogEntry extends Omit<EmployeeAuditEvent, "action"> {
+  readonly action: string;
+  readonly resourceType?: string;
+  readonly resourceId?: string;
+}
+
+/** The audit log of the whole system. Other modules add to it through `record`. */
+export interface EmployeeAuditRepository extends AuditRecorder {
   append(event: EmployeeAuditEvent): Promise<void>;
-  listRecent(limit: number): Promise<readonly EmployeeAuditEvent[]>;
+  listRecent(limit: number): Promise<readonly AuditLogEntry[]>;
 }
 
 export interface PasswordHasher {

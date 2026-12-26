@@ -1,3 +1,4 @@
+import type { AuditRecorder } from "../../shared/contracts/audit-event.js";
 import type {
   CardPaymentProvider,
   CartRepository,
@@ -47,6 +48,8 @@ export interface SalesModuleOptions {
   stockReservations?: StockReservationPort;
   /** Inventory's own product data. Checkout confirms prices here because productCatalog can be out of date. */
   catalogSource?: Pick<ProductCatalogRepository, "findByEan">;
+  /** Receives orders and payments made through the HTTP routes. */
+  auditRecorder?: AuditRecorder;
 }
 
 export function createSalesModule(options: SalesModuleOptions = {}) {

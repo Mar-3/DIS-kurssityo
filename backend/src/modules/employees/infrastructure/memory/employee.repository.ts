@@ -1,7 +1,9 @@
+import type { AuditEvent } from "../../../../shared/contracts/audit-event.js";
 import type { EmployeeRole } from "../../../../shared/types/identifiers.js";
 import { hashDemoPassword } from "../../application/password-hasher.js";
 import { EmployeeConflictError } from "../../application/ports.js";
 import type {
+  AuditLogEntry,
   CreatedEmployee,
   EmployeeAuditEvent,
   EmployeeAuditRepository,
@@ -11,6 +13,9 @@ import type {
   EmployeeSummary,
   NewEmployeeRecord,
 } from "../../application/ports.js";
+
+/** Development storage only, so old entries are dropped instead of growing until restart. */
+const MAX_AUDIT_ENTRIES = 1_000;
 
 interface EmployeeAccountRecord extends EmployeeLoginRecord {}
 
@@ -24,7 +29,7 @@ const demoAccounts: EmployeeAccountRecord[] = [
 
 export class InMemoryEmployeeRepository implements EmployeeRepository, EmployeeAuditRepository {
   private readonly accounts: EmployeeAccountRecord[];
-  private readonly auditEvents: EmployeeAuditEvent[] = [];
+  private readonly auditEvents: Array<AuditLogEntry & { readonly eventId?: string }> = [];
   private nextEmployeeId: number;
 
   constructor(seed: readonly EmployeeLoginRecord[] = demoAccounts) {
@@ -72,10 +77,29 @@ export class InMemoryEmployeeRepository implements EmployeeRepository, EmployeeA
   }
 
   async append(event: EmployeeAuditEvent): Promise<void> {
-    this.auditEvents.unshift({ ...event });
+    this.addAuditEntry({ ...event });
   }
 
-  async listRecent(limit: number): Promise<readonly EmployeeAuditEvent[]> {
+  async record(event: AuditEvent): Promise<void> {
+    if (this.auditEvents.some((entry) => entry.eventId === event.eventId)) return;
+    const actor = this.accounts.find((account) => String(account.employeeId) === event.actorEmployeeId || account.userId === event.actorEmployeeId);
+    this.addAuditEntry({
+      eventId: event.eventId,
+      action: event.action,
+      ...(actor ? { username: actor.username, actorUserId: actor.userId } : {}),
+      success: event.outcome !== "failure",
+      occurredAt: event.occurredAt,
+      resourceType: event.resourceType,
+      resourceId: event.resourceId,
+    });
+  }
+
+  private addAuditEntry(entry: AuditLogEntry & { readonly eventId?: string }): void {
+    this.auditEvents.unshift(entry);
+    if (this.auditEvents.length > MAX_AUDIT_ENTRIES) this.auditEvents.length = MAX_AUDIT_ENTRIES;
+  }
+
+  async listRecent(limit: number): Promise<readonly AuditLogEntry[]> {
     return this.auditEvents.slice(0, Math.max(0, limit)).map((event) => ({ ...event }));
   }
 }

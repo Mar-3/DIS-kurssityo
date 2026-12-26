@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler, Request, RequestHandler, Response, Router } from "express";
 import { AppError, ValidationError, type PublicErrorDetail } from "../../../shared/errors/app-error.js";
 import { DependencyUnavailableError } from "../../../shared/errors/app-error.js";
+import { auditAs } from "./audit.js";
 import { SalesError } from "../domain/errors.js";
 import { OrderNotFoundError } from "../domain/errors.js";
 import type { createSalesModule } from "../composition.js";
@@ -75,6 +76,9 @@ export function registerSalesRoutes(
       employeeId,
       idempotencyKey: requiredIdempotencyKey(req),
     });
+    auditAs(res, {
+      action: "CREATE_ORDER", resourceType: "order", resourceId: order.id, summary: { totalMinor: order.totalMinor, currency: order.currency },
+    });
     res.status(201).json({ data: { order } });
   }));
 
@@ -93,12 +97,20 @@ export function registerSalesRoutes(
       requiredNumber(body.amountReceivedMinor, "amountReceivedMinor"),
       requiredIdempotencyKey(req),
     );
+    auditAs(res, {
+      action: "CONFIRM_CASH_PAYMENT", resourceType: "payment", resourceId: result.payment.id,
+      summary: { orderId: result.payment.orderId, amountMinor: result.payment.amountMinor, currency: result.payment.currency },
+    });
     res.status(201).json({ data: { payment: result.payment, receipt: result.receipt, orderStatus: "completed" } });
   }));
 
   router.post("/orders/:orderId/payments/card", ...(guards.cardPayment ?? []), asyncRoute(async (req, res) => {
     if (!resolveEmployee(req)) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
     const payment = await sales.payments.beginCard(requiredParam(req, "orderId"), requiredIdempotencyKey(req));
+    auditAs(res, {
+      action: "START_CARD_PAYMENT", resourceType: "payment", resourceId: payment.id,
+      summary: { orderId: payment.orderId, amountMinor: payment.amountMinor, currency: payment.currency },
+    });
     res.status(payment.status === "succeeded" ? 201 : 202).json({ data: { payment } });
   }));
 

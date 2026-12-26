@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { ModuleContext } from "../module-context.js";
 import { createSalesModule, type SalesModuleOptions } from "./composition.js";
+import { auditAs, recordSalesAudit } from "./http/audit.js";
 import { registerSalesRoutes, salesRequestErrorHandler } from "./http/sales.routes.js";
 import type { SalesRouteGuards } from "./http/sales.routes.js";
 import { salesPermissions } from "./permissions.js";
@@ -38,6 +39,7 @@ export function createSalesRouter(context: ModuleContext, options: SalesModuleOp
     receiptRead: [context.authenticate, context.requirePermissions([salesPermissions.receiptRead])],
   };
 
+  if (options.auditRecorder) router.use(recordSalesAudit(context, options.auditRecorder));
   registerSalesRoutes(router, sales, (request) => request.auth?.employeeId ?? null, guards);
   if (context.config.environment === "development") {
     // Development only: stands in for the card provider's callback, so a pending card
@@ -50,6 +52,13 @@ export function createSalesRouter(context: ModuleContext, options: SalesModuleOp
           return;
         }
         const payment = await sales.payments.applyCardOutcome(String(request.params.paymentId), status);
+        auditAs(response, {
+          action: `CARD_PAYMENT_${status.toUpperCase()}`,
+          resourceType: "payment",
+          resourceId: payment.id,
+          outcome: status === "succeeded" ? "success" : "failure",
+          summary: { orderId: payment.orderId, amountMinor: payment.amountMinor, currency: payment.currency },
+        });
         const receipt = status === "succeeded" ? await sales.receipts.getByOrderId(payment.orderId) : null;
         response.json({ data: { payment, receipt } });
       } catch (error) {

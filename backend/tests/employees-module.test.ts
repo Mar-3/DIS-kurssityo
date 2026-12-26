@@ -52,6 +52,7 @@ async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemo
   })));
   const salesCatalog = new MemoryProductCatalogRepository(sampleProducts);
   const inventory = createInventoryModule(context, {
+    auditRecorder: employeeRepository,
     repository: inventoryRepository,
     catalogPublisher: {
       async publish(event) {
@@ -72,6 +73,7 @@ async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemo
     inventory: inventory.router,
     sales: createSalesRouter(context, {
       productCatalog: salesCatalog,
+      auditRecorder: employeeRepository,
       inventorySalesPort: { publish: (event) => inventory.saleCompletedConsumer.consume(event).then(() => undefined) },
     }),
   } }));
@@ -189,5 +191,48 @@ test("employee checkout and payment update inventory exactly once", async () => 
     const inventoryResponse = await fetch(`${baseUrl}/api/inventory/products?limit=100`, { headers: { Cookie: warehouse.cookie } });
     const inventoryBody = await inventoryResponse.json() as { data: { items: Array<{ id: string; stockQuantity: number }> } };
     assert.equal(inventoryBody.data.items.find((product) => product.id === "product-1")?.stockQuantity, 98);
+  });
+});
+
+test("the audit log shows who changed Inventory and who made each order and payment, once", async () => {
+  await withEmployeeApp(async (baseUrl) => {
+    const send = (cookie: string, path: string, body: unknown, key: string, method = "POST") => fetch(`${baseUrl}/api${path}`, {
+      method, headers: { "Content-Type": "application/json", Cookie: cookie, "Idempotency-Key": key }, body: JSON.stringify(body),
+    });
+    const product = sampleProducts.find((candidate) => candidate.active)!;
+    const warehouse = await login(baseUrl, "warehouse1");
+    assert.equal((await send(warehouse.cookie, `/inventory/products/${product.productId}/reorder-level`, { minimumQuantity: 5 }, "level", "PUT")).status, 200);
+
+    const cashier = await login(baseUrl, "cashier1");
+    const newOrder = async (key: string) => {
+      const { data: { cart } } = await (await send(cashier.cookie, "/sales/carts", {}, key)).json() as { data: { cart: { id: string } } };
+      await send(cashier.cookie, `/sales/carts/${cart.id}/items`, { ean: product.ean, quantity: 1 }, key);
+      const create = () => send(cashier.cookie, "/sales/orders", { cartId: cart.id, customerId: "walk-in" }, key);
+      const { data: { order } } = await (await create()).json() as { data: { order: { id: string } } };
+      assert.equal((await create()).status, 201, "the retry is accepted");
+      return order.id;
+    };
+    const cashOrder = await newOrder("one");
+    const cash = await send(cashier.cookie, `/sales/orders/${cashOrder}/payments/cash/confirm`, { amountReceivedMinor: 100_000 }, "cash");
+    assert.equal(cash.status, 201);
+    const refused = await send(cashier.cookie, `/sales/orders/${cashOrder}/payments/cash/confirm`, { amountReceivedMinor: 100_000 }, "again");
+    assert.equal(refused.status, 409);
+    const cardOrder = await newOrder("two");
+    const { data: { payment } } = await (await send(cashier.cookie, `/sales/orders/${cardOrder}/payments/card`, {}, "card")).json() as { data: { payment: { id: string } } };
+    assert.equal((await send(cashier.cookie, `/sales/dev/card-payments/${payment.id}/outcome`, { status: "failed" }, "outcome")).status, 200);
+
+    const admin = await login(baseUrl, "admin1");
+    const response = await fetch(`${baseUrl}/api/employees/audit-logs`, { headers: { Cookie: admin.cookie } });
+    const { data } = await response.json() as { data: Array<{ action: string; username: string; success: boolean; resource_id?: string }> };
+    const entries = data.filter((entry) => !entry.action.startsWith("LOGIN")).reverse();
+    assert.deepEqual(entries.map((entry) => [entry.action, entry.username, entry.success]), [
+      ["put reorder-level", "warehouse1", true],
+      ["CREATE_ORDER", "cashier1", true],
+      ["CONFIRM_CASH_PAYMENT", "cashier1", true],
+      ["CREATE_ORDER", "cashier1", true],
+      ["START_CARD_PAYMENT", "cashier1", true],
+      ["CARD_PAYMENT_FAILED", "cashier1", false],
+    ]);
+    assert.equal(entries[5]!.resource_id, payment.id);
   });
 });
