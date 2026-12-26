@@ -16,8 +16,16 @@ const roleLabels: Record<EmployeeRole, string> = {
   warehouse_employee: "Warehouse employee",
   cashier: "Cashier",
 };
-// TODO(E-04/E-11/E-13): Move role grants to an Employees-owned permission catalog and decide Customer Support access (currently none).
+// TODO(E-04/E-11/E-13): Move role grants to an Employees-owned permission catalog.
 const roleByLabel = Object.fromEntries(Object.entries(roleLabels).map(([role, label]) => [label, role])) as Record<string, EmployeeRole>;
+
+/** Read-only: support looks up orders, receipts and products for customers but changes nothing. */
+const customerSupportPermissions = [
+  salesPermissions.productRead,
+  salesPermissions.orderRead,
+  salesPermissions.receiptRead,
+  inventoryPermissions.productsRead,
+];
 
 export async function resolveEmployeeAuthorization(userId: string, repository: EmployeeRepository): Promise<UserAuthorization | null> {
   const employee = await repository.findAuthorizationByUserId(userId);
@@ -30,7 +38,9 @@ export async function resolveEmployeeAuthorization(userId: string, repository: E
         ? Object.values(inventoryPermissions)
         : employee.role === "cashier"
           ? Object.values(salesPermissions)
-          : [];
+          : employee.role === "customer_support"
+            ? customerSupportPermissions
+            : [];
   return { userId: employee.userId, employeeId: String(employee.employeeId), roles: [employee.role], permissions };
 }
 

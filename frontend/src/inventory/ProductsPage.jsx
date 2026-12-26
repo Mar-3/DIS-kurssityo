@@ -127,7 +127,8 @@ function CreateProductDrawer({ onClose, onCreated }) {
 
 function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
   const product = useLoader(() => api(`/inventory/products/${productId}`).then((data) => data.product), [productId]);
-  const movements = useLoader(() => api(`/inventory/products/${productId}/stock-movements`).then((data) => data.items), [productId]);
+  const canStock = hasPermission(user, 'inventory.stock.read');
+  const movements = useLoader(() => (canStock ? api(`/inventory/products/${productId}/stock-movements`).then((data) => data.items) : Promise.resolve([])), [productId]);
   const productSuppliers = useLoader(() => api(`/inventory/products/${productId}/suppliers`).then((data) => data.items), [productId]);
   const canSuppliers = hasPermission(user, 'inventory.suppliers.manage');
   const allSuppliers = useLoader(() => (canSuppliers ? api('/inventory/suppliers').then((data) => data.items) : Promise.resolve([])));
@@ -271,7 +272,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
         )}
       </Card>
 
-      <Card title="Stock movements" className="flush">
+      {canStock && <Card title="Stock movements" className="flush">
         {(movements.data ?? []).length === 0 ? <Empty>No stock movements yet.</Empty> : (
           <div className="table-wrap">
             <table>
@@ -291,7 +292,7 @@ function ProductDrawer({ productId, user, locations, onClose, onChanged }) {
             </table>
           </div>
         )}
-    </Card>
+      </Card>}
     </Drawer>
   );
 }

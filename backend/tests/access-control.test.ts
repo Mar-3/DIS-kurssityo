@@ -91,12 +91,12 @@ test("a sales manager can read and change product data and read supplier data (d
   assert(!manager.has(inventoryPermissions.suppliersManage), "supplier data is read-only for managers");
 });
 
-test("customer support can read product and supplier data (design Table 2)", { todo: "Known gap: customer support currently gets no permissions at all (TODO E-13 in employees/index.ts)." }, async () => {
+test("customer support can read orders, receipts and products, but change nothing", async () => {
   const repository = new InMemoryEmployeeRepository(seed);
   const support = new Set((await resolveEmployeeAuthorization("employee-5", repository))?.permissions);
-  assert(support.has(inventoryPermissions.productsRead));
-  assert(!support.has(inventoryPermissions.productsManage), "product data is read-only for support");
-  assert(!support.has(inventoryPermissions.suppliersManage), "supplier data is read-only for support");
+  assert.deepEqual([...support].sort(), [
+    salesPermissions.productRead, salesPermissions.orderRead, salesPermissions.receiptRead, inventoryPermissions.productsRead,
+  ].sort());
 });
 
 test("the authorization carries the employee's role and employee ID", async () => {

@@ -24,7 +24,7 @@ All demo accounts use the password `pass123`.
 | `manager1` | Sales Manager | Checkout, Sales receipts, Employees |
 | `warehouse1` | Warehouse employee | Inventory pages |
 | `cashier1` | Cashier | Checkout, Sales receipts |
-| `support1` | Customer Support | No pages yet |
+| `support1` | Customer Support | Sales receipts and order lookup, Products & stock, Locations (all read-only) |
 
 ### Try the main flows
 
