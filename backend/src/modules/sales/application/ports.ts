@@ -45,7 +45,27 @@ export interface ReceiptRepository {
 
 export interface OutboxRepository {
   append(event: SaleCompletedEvent): Promise<void>;
-  // Durable adapters will expose claim/retry/acknowledgement operations here.
+  /** Leases undelivered events that are due, so two workers never take the same one. */
+  claimDue(now: string, limit: number): Promise<readonly ClaimedSaleEvent[]>;
+  markDelivered(eventId: string): Promise<void>;
+  recordFailure(eventId: string, errorCode: string, nextAttemptAt: string): Promise<void>;
+}
+
+export interface ClaimedSaleEvent {
+  readonly event: SaleCompletedEvent;
+  readonly attempts: number;
+}
+
+export interface SaleRepositories {
+  readonly orders: OrderRepository;
+  readonly payments: PaymentRepository;
+  readonly receipts: ReceiptRepository;
+  readonly outbox: OutboxRepository;
+}
+
+/** Runs work as one unit while holding a lock on the order, so its payments are handled one at a time. */
+export interface SaleTransaction {
+  run<T>(orderId: Id, work: (repositories: SaleRepositories) => Promise<T>): Promise<T>;
 }
 
 export interface CardPaymentProvider {

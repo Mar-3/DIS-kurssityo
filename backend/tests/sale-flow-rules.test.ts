@@ -13,12 +13,14 @@ import {
   OrderNotFoundError,
   OrderNotPayableError,
   PaymentAlreadyFinalError,
+  PaymentInProgressError,
   PriceChangedError,
   ProductInactiveError,
   SaleNotCompletedError,
 } from "../src/modules/sales/domain/errors.js";
 import type { Clock, IdGenerator } from "../src/modules/sales/application/ports.js";
 import type { Product as SalesProduct, SaleCompletedEvent } from "../src/modules/sales/domain/models.js";
+import { SalesOutboxDispatcher } from "../src/modules/sales/application/sales-outbox.dispatcher.js";
 import { sampleProducts } from "../src/modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryCardPaymentProvider, MemoryProductCatalogRepository } from "../src/modules/sales/infrastructure/memory/memory-repositories.js";
 import { DefaultInventoryService } from "../src/modules/inventory/application/inventory.service.js";
@@ -314,9 +316,72 @@ test("a sale made while Inventory is down stays in the Sales outbox and is appli
   assert.equal((await inventoryRepository.findProductById("product-1"))?.stockQuantity, 8, "applied exactly once");
 });
 
-test("the cashier's payment succeeds even when Inventory is down", { todo: "Known gap: Sales sends the stock decrease inside the payment request (sale-completion.service.ts), so an Inventory outage makes the payment call fail. The design (section 3.1, 3.3) uses a background outbox worker instead." }, async () => {
+test("the cashier's payment succeeds even when Inventory is down", async () => {
   const sales = salesFixture({ inventory: { async publish() { throw new Error("Inventory database unavailable"); } } });
   const order = await sales.order([[COFFEE, 1]]);
   const { receipt } = await sales.payments.confirmCash(order.id, 1000, "cash");
   assert.equal(receipt.totalMinor, 649);
+});
+
+// ---------------------------------------------------------------- critical-issue regressions
+
+test("concurrent cash payments with different keys take the money once", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  const results = await Promise.allSettled([sales.payments.confirmCash(order.id, 1000, "a"), sales.payments.confirmCash(order.id, 2000, "b")]);
+  assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal((await sales.paymentRepository.findByOrderId(order.id)).length, 1);
+});
+
+test("while a card payment is open, cash and a second card are refused", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  const card = await sales.payments.beginCard(order.id, "card-1");
+  await assert.rejects(sales.payments.confirmCash(order.id, 1000, "cash"), PaymentInProgressError);
+  await assert.rejects(sales.payments.beginCard(order.id, "card-2"), PaymentInProgressError);
+  await sales.payments.applyCardOutcome(card.id, "succeeded");
+  assert.equal((await sales.paymentRepository.findByOrderId(order.id)).length, 1);
+});
+
+test("concurrent approve and decline leave payment and order consistent", async () => {
+  const sales = salesFixture();
+  const order = await sales.order([[COFFEE, 1]]);
+  const card = await sales.payments.beginCard(order.id, "card-1");
+  await Promise.allSettled([sales.payments.applyCardOutcome(card.id, "succeeded"), sales.payments.applyCardOutcome(card.id, "failed")]);
+  assert.equal((await sales.paymentRepository.findById(card.id))?.status, "succeeded");
+  assert.equal((await sales.checkout.get(order.id))?.status, "completed");
+});
+
+test("a card attempt survives a failed provider call and resumes with the same key", async () => {
+  let calls = 0;
+  const sales = createSalesModule({ cardPaymentProvider: { async initiate() {
+    if (++calls === 1) throw new Error("terminal timeout");
+    return { providerReference: "ref", status: "succeeded" as const };
+  } } });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  const order = await sales.checkout.checkout({ cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "o" });
+  await assert.rejects(sales.payments.beginCard(order.id, "card"), /terminal timeout/);
+  assert.equal((await sales.payments.beginCard(order.id, "card")).status, "succeeded");
+  assert.equal((await sales.paymentRepository.findByOrderId(order.id)).length, 1);
+  assert.equal((await sales.checkout.get(order.id))?.status, "completed");
+});
+
+test("the outbox dispatcher keeps retrying a sale until Inventory accepts it", async () => {
+  let up = false;
+  const applied: string[] = [];
+  const inventory = { async publish(event: SaleCompletedEvent) { if (!up) throw new Error("down"); applied.push(event.eventId); } };
+  const sales = salesFixture({ inventory });
+  const order = await sales.order([[COFFEE, 1]]);
+  await sales.payments.confirmCash(order.id, 1000, "cash");
+  let time = Date.now();
+  const dispatcher = new SalesOutboxDispatcher(sales.outboxRepository, inventory, { now: () => new Date(time) });
+  assert.equal((await dispatcher.dispatchBatch()).failed.length, 1);
+  up = true;
+  assert.equal((await dispatcher.dispatchBatch()).delivered, 0, "waits before retrying");
+  time += 5_000;
+  assert.equal((await dispatcher.dispatchBatch()).delivered, 1);
+  time += 3_600_000;
+  assert.equal((await dispatcher.dispatchBatch()).delivered, 0, "a delivered sale is not sent again");
+  assert.deepEqual(applied, [`sale-completed-${order.id}`]);
 });

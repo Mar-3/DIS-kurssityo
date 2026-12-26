@@ -9,6 +9,7 @@ import type {
   PaymentRepository,
   ProductCatalogRepository,
   ReceiptRepository,
+  SaleTransaction,
 } from "./application/ports.js";
 import { CartService } from "./application/cart.service.js";
 import { CheckoutService } from "./application/checkout.service.js";
@@ -24,6 +25,7 @@ import {
   MemoryPaymentRepository,
   MemoryProductCatalogRepository,
   MemoryReceiptRepository,
+  MemorySaleTransaction,
 } from "./infrastructure/memory/memory-repositories.js";
 import { sampleProducts } from "./infrastructure/memory/fixtures.js";
 
@@ -38,6 +40,8 @@ export interface SalesModuleOptions {
   outboxRepository?: OutboxRepository;
   cardPaymentProvider?: CardPaymentProvider;
   inventorySalesPort?: InventorySalesPort;
+  /** Must cover the same storage as the repositories above; defaults to an in-process lock. */
+  saleTransaction?: SaleTransaction;
 }
 
 export function createSalesModule(options: SalesModuleOptions = {}) {
@@ -53,7 +57,10 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const productLookup = new ProductLookupService(productCatalog);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
   const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock);
-  const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock, options.inventorySalesPort);
+  const saleTransaction = options.saleTransaction ?? new MemorySaleTransaction({
+    orders: orderRepository, payments: paymentRepository, receipts: receiptRepository, outbox: outboxRepository,
+  });
+  const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock, options.inventorySalesPort, saleTransaction);
   const payments = new PaymentService(orderRepository, paymentRepository, ids, clock, completion, cardPaymentProvider);
   const receipts = new ReceiptService(orderRepository, receiptRepository);
 

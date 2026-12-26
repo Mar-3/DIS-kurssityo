@@ -1,4 +1,4 @@
-import { OrderNotFoundError, PaymentNotFoundError, SaleNotCompletedError } from "../domain/errors.js";
+import { SaleNotCompletedError } from "../domain/errors.js";
 import type { CustomerOrder, Id, Payment, Receipt, SaleCompletedEvent } from "../domain/models.js";
 import type {
   Clock,
@@ -8,7 +8,14 @@ import type {
   PaymentRepository,
   ReceiptRepository,
   InventorySalesPort,
+  SaleRepositories,
+  SaleTransaction,
 } from "./ports.js";
+
+export interface CompletedSale {
+  readonly receipt: Receipt;
+  readonly event: SaleCompletedEvent;
+}
 
 export class SaleCompletionService {
   constructor(
@@ -19,22 +26,26 @@ export class SaleCompletionService {
     private readonly ids: IdGenerator,
     private readonly clock: Clock,
     private readonly inventory?: InventorySalesPort,
+    private readonly transaction?: SaleTransaction,
   ) {}
 
-  async complete(orderId: Id, paymentId: Id): Promise<Receipt> {
-    const order = await this.orders.findById(orderId);
-    if (!order) throw new OrderNotFoundError(orderId);
-    const payment = await this.payments.findById(paymentId);
-    if (!payment || payment.orderId !== orderId) throw new PaymentNotFoundError(paymentId);
-    if (payment.status !== "succeeded") throw new SaleNotCompletedError(orderId);
+  /** Runs work in one Sales transaction that holds the order lock. Never call other modules or providers inside it. */
+  atomically<T>(orderId: Id, work: (repositories: SaleRepositories) => Promise<T>): Promise<T> {
+    if (this.transaction) return this.transaction.run(orderId, work);
+    return work({ orders: this.orders, payments: this.payments, receipts: this.receipts, outbox: this.outbox });
+  }
 
-    const existing = await this.receipts.findByOrderId(orderId);
+  /** Writes the receipt, outbox event and completed order. Call inside atomically(); repeating it is harmless. */
+  async record(repositories: SaleRepositories, order: CustomerOrder, payment: Payment): Promise<CompletedSale> {
+    if (payment.status !== "succeeded") throw new SaleNotCompletedError(order.id);
+
+    const existing = await repositories.receipts.findByOrderId(order.id);
     const now = this.clock.now().toISOString();
     const completedAt = order.completedAt ?? now;
     const receipt: Receipt = existing ?? {
       id: this.ids.nextId(),
-      orderId,
-      paymentId,
+      orderId: order.id,
+      paymentId: payment.id,
       receiptNumber: `R-${this.ids.nextId()}`,
       issuedAt: now,
       customerId: order.customerId,
@@ -64,12 +75,24 @@ export class SaleCompletionService {
       items: order.items.map((item) => ({ productId: item.productId, quantity: item.quantity })),
     };
 
-    if (!existing) await this.receipts.create(receipt);
-    await this.outbox.append(event);
-    await this.orders.save(completedOrder);
-    // TODO: Inventory can fail after payment and completion are saved. Add durable outbox retries and a pending/reconciliation path for undeducted stock.
-    await this.inventory?.publish(event);
-    return cloneReceipt(receipt);
+    if (!existing) await repositories.receipts.create(receipt);
+    await repositories.outbox.append(event);
+    await repositories.orders.save(completedOrder);
+    return { receipt: cloneReceipt(receipt), event };
+  }
+
+  /**
+   * Sends a committed sale to Inventory straight away. The sale is already final, so a
+   * failure is not reported to the cashier: the event stays in the outbox for SalesOutboxDispatcher.
+   */
+  async deliver(event: SaleCompletedEvent): Promise<void> {
+    if (!this.inventory) return;
+    try {
+      await this.inventory.publish(event);
+      await this.outbox.markDelivered(event.eventId);
+    } catch {
+      // Retried from the outbox.
+    }
   }
 }
 

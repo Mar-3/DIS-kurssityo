@@ -6,6 +6,8 @@ import type {
   PaymentRepository,
   ProductCatalogRepository,
   ReceiptRepository,
+  SaleRepositories,
+  SaleTransaction,
 } from "../../application/ports.js";
 import type { CartItem, CustomerOrder, Id, Payment, Product, Receipt, SaleCompletedEvent, ShoppingCart } from "../../domain/models.js";
 
@@ -116,11 +118,50 @@ export class MemoryReceiptRepository implements ReceiptRepository {
   }
 }
 
+/** Runs one unit of work per order at a time. Volatile, and it cannot roll back like PostgreSQL. */
+export class MemorySaleTransaction implements SaleTransaction {
+  private readonly tails = new Map<Id, Promise<unknown>>();
+
+  constructor(private readonly repositories: SaleRepositories) {}
+
+  async run<T>(orderId: Id, work: (repositories: SaleRepositories) => Promise<T>): Promise<T> {
+    const result = (this.tails.get(orderId) ?? Promise.resolve()).then(() => work(this.repositories));
+    const tail = result.catch(() => undefined);
+    this.tails.set(orderId, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.tails.get(orderId) === tail) this.tails.delete(orderId);
+    }
+  }
+}
+
 export class MemoryOutboxRepository implements OutboxRepository {
   private readonly events = new Map<Id, SaleCompletedEvent>();
+  private readonly undelivered = new Map<Id, { attempts: number; dueAt: string }>();
 
   async append(event: SaleCompletedEvent): Promise<void> {
-    if (!this.events.has(event.eventId)) this.events.set(event.eventId, { ...event, items: event.items.map((item) => ({ ...item })) });
+    if (this.events.has(event.eventId)) return;
+    this.events.set(event.eventId, { ...event, items: event.items.map((item) => ({ ...item })) });
+    this.undelivered.set(event.eventId, { attempts: 0, dueAt: "" });
+  }
+
+  async claimDue(now: string, limit: number) {
+    const leaseUntil = new Date(Date.parse(now) + 60_000).toISOString();
+    return [...this.undelivered].filter(([, entry]) => entry.dueAt <= now).slice(0, limit).map(([eventId, entry]) => {
+      const attempts = entry.attempts + 1;
+      this.undelivered.set(eventId, { attempts, dueAt: leaseUntil });
+      return { event: this.events.get(eventId)!, attempts };
+    });
+  }
+
+  async markDelivered(eventId: string): Promise<void> {
+    this.undelivered.delete(eventId);
+  }
+
+  async recordFailure(eventId: string, _errorCode: string, nextAttemptAt: string): Promise<void> {
+    const entry = this.undelivered.get(eventId);
+    if (entry) this.undelivered.set(eventId, { ...entry, dueAt: nextAttemptAt });
   }
 
   async list(): Promise<SaleCompletedEvent[]> {

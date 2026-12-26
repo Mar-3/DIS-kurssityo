@@ -1,4 +1,4 @@
-import { pgConstraint, pgErrorCode, type PostgresDatabase, type SqlClient } from "../../../../shared/database/postgres.js";
+import { pgConstraint, pgErrorCode, type SqlExecutor, type SqlClient } from "../../../../shared/database/postgres.js";
 import { ConflictError, NotFoundError } from "../../../../shared/errors/app-error.js";
 import type { OrderRepository } from "../../application/ports.js";
 import type { CustomerOrder, Id, OrderItem } from "../../domain/models.js";
@@ -20,7 +20,7 @@ const ITEM_COLUMNS = `
  * Order creation and item insertion run in a single transaction.
  */
 export class PostgresOrderRepository implements OrderRepository {
-  constructor(private readonly db: PostgresDatabase) {}
+  constructor(private readonly db: SqlExecutor) {}
 
   async create(order: CustomerOrder): Promise<void> {
     await this.db.transaction(async (client) => {

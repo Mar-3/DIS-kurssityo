@@ -17,6 +17,8 @@ docker run -d --rm --name inventory-pg-test -p 127.0.0.1:55433:5432 -e POSTGRES_
 cd backend && INVENTORY_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/db2 npm run test:postgres
 ```
 
+The Sales payment transaction and outbox have opt-in tests in `postgres/sales-postgres.test.ts`, run by the same command when `SALES_TEST_DATABASE_URL` points at a disposable database initialized with `postgres/init/sales/01-schema.sql`. **They empty the Sales transaction tables before each test.**
+
 Database ownership boundary checks live in `database-ownership.test.ts`. They inspect the module initialization SQL, Compose mounts, and gated migration scripts without requiring PostgreSQL. They do not replace live schema, data, sequence, or replication verification.
 
 Employee/shared-auth and cross-module HTTP flows live in `employees-module.test.ts`, including the end-to-end catalog update, checkout, payment, stock deduction, and replay case.

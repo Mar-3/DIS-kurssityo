@@ -18,6 +18,7 @@ export type SalesErrorCode =
   | "INSUFFICIENT_CASH"
   | "PAYMENT_NOT_FOUND"
   | "PAYMENT_ALREADY_FINAL"
+  | "PAYMENT_IN_PROGRESS"
   | "RECEIPT_NOT_FOUND"
   | "SALE_NOT_COMPLETED"
   | "PAYMENT_PROVIDER_UNAVAILABLE";
@@ -153,6 +154,12 @@ export class PaymentNotFoundError extends SalesError {
 export class PaymentAlreadyFinalError extends SalesError {
   constructor(orderId: string) {
     super("PAYMENT_ALREADY_FINAL", `Order '${orderId}' already has a successful payment.`, { orderId });
+  }
+}
+
+export class PaymentInProgressError extends SalesError {
+  constructor(orderId: string) {
+    super("PAYMENT_IN_PROGRESS", `Order '${orderId}' has a card payment in progress. Finish or cancel it first.`, { orderId });
   }
 }
 

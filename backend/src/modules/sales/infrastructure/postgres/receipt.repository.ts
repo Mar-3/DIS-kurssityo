@@ -1,4 +1,4 @@
-import { pgConstraint, pgErrorCode, type PostgresDatabase } from "../../../../shared/database/postgres.js";
+import { pgConstraint, pgErrorCode, type SqlExecutor } from "../../../../shared/database/postgres.js";
 import { ConflictError, NotFoundError } from "../../../../shared/errors/app-error.js";
 import type { ReceiptRepository } from "../../application/ports.js";
 import type { Receipt } from "../../domain/models.js";
@@ -12,7 +12,7 @@ const RECEIPT_COLUMNS = `
  * Sales-owned PostgreSQL adapter for receipts.
  */
 export class PostgresReceiptRepository implements ReceiptRepository {
-  constructor(private readonly db: PostgresDatabase) {}
+  constructor(private readonly db: SqlExecutor) {}
 
   async create(receipt: Receipt): Promise<void> {
     await this.db.query(`INSERT INTO app.receipt (id, orderid, paymentid, receiptnumber, currency,

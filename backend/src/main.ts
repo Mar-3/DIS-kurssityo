@@ -22,6 +22,8 @@ import {
   PostgresProductCatalogRepository,
   PostgresReceiptRepository,
   PostgresOutboxRepository,
+  PostgresSaleTransaction,
+  SalesOutboxDispatcher,
 } from "./modules/sales/index.js";
 import { InMemoryInventoryRepository } from "./modules/inventory/infrastructure/memory/inventory.repository.js";
 import { createDemoProducts } from "./modules/inventory/demo-products.js";
@@ -29,8 +31,9 @@ import { ensureDemoProductSuppliers } from "./modules/inventory/demo-supplier.js
 import { ensureDemoProductLocations } from "./modules/inventory/demo-locations.js";
 import { ensureDemoTransactions } from "./modules/inventory/demo-transactions.js";
 import { sampleProducts } from "./modules/sales/infrastructure/memory/fixtures.js";
-import { MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
+import { MemoryOutboxRepository, MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
 import type { Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
+import type { InventorySalesPort } from "./modules/sales/application/ports.js";
 import type { WarehouseReceiptSummary } from "./modules/inventory/domain/models.js";
 
 const config = loadConfig();
@@ -126,6 +129,10 @@ const inventoryModule = createInventoryModule(moduleContext, {
     },
   },
 });
+const salesOutbox = salesDatabase ? new PostgresOutboxRepository(salesDatabase) : new MemoryOutboxRepository();
+const inventorySalesPort: InventorySalesPort = {
+  publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined),
+};
 const sampleInventoryProducts = createDemoProducts(new Date().toISOString());
 if (!inventoryDatabase) {
   await Promise.all(sampleInventoryProducts.map((product) => inventoryRepository.createProduct(product)));
@@ -178,9 +185,10 @@ if (config.environment === "development") {
       orderRepository: new PostgresOrderRepository(salesDatabase),
       paymentRepository: new PostgresPaymentRepository(salesDatabase),
       receiptRepository: new PostgresReceiptRepository(salesDatabase),
-      outboxRepository: new PostgresOutboxRepository(salesDatabase),
+      saleTransaction: new PostgresSaleTransaction(salesDatabase),
     } : {}),
-    inventorySalesPort: { publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined) },
+    outboxRepository: salesOutbox,
+    inventorySalesPort,
   });
   await ensureDemoTransactions(inventoryRepository, seedSales, inventoryProducts);
 }
@@ -196,9 +204,10 @@ const app = createApp({
       ...(salesDatabase ? {
         orderRepository: new PostgresOrderRepository(salesDatabase),
         paymentRepository: new PostgresPaymentRepository(salesDatabase),
-        outboxRepository: new PostgresOutboxRepository(salesDatabase),
+        saleTransaction: new PostgresSaleTransaction(salesDatabase),
       } : {}),
-      inventorySalesPort: { publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined) },
+      outboxRepository: salesOutbox,
+      inventorySalesPort,
     }),
   },
 });
@@ -210,6 +219,15 @@ const catalogRetry = setInterval(() => {
   });
 }, 1_000);
 catalogRetry.unref();
+const salesOutboxDispatcher = new SalesOutboxDispatcher(salesOutbox, inventorySalesPort);
+const salesRetry = setInterval(() => {
+  void salesOutboxDispatcher.dispatchBatch().then(({ failed }) => {
+    for (const failure of failed) logger.warn({ eventId: failure.eventId, attempts: failure.attempts, reason: failure.errorName }, "Sale not yet applied to Inventory stock; it will be retried");
+  }).catch((error: unknown) => {
+    logger.error({ errorName: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Sales outbox dispatch failed");
+  });
+}, 1_000);
+salesRetry.unref();
 server.listen(config.port, config.host, () => {
   logger.info({ port: config.port, host: config.host }, `Bean Counter API listening on ${config.host}:${config.port}`);
 });

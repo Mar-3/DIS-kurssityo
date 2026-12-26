@@ -61,6 +61,17 @@ export class PostgresDatabase implements ModuleDatabaseAdapter {
   }
 }
 
+/** What a repository needs from a database: the pool, or one open transaction. */
+export type SqlExecutor = Pick<PostgresDatabase, "query" | "transaction">;
+
+/** Lets repositories take part in a transaction that is already open on this client. */
+export function clientExecutor(client: SqlClient): SqlExecutor {
+  return {
+    query: (text, values) => client.query(text, values as unknown[]),
+    transaction: (work) => work(client),
+  };
+}
+
 export function pgErrorCode(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
 }

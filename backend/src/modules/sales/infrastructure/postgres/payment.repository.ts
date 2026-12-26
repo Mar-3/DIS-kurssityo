@@ -1,4 +1,4 @@
-import { pgConstraint, pgErrorCode, type PostgresDatabase } from "../../../../shared/database/postgres.js";
+import { pgConstraint, pgErrorCode, type SqlExecutor } from "../../../../shared/database/postgres.js";
 import { ConflictError, NotFoundError } from "../../../../shared/errors/app-error.js";
 import type { PaymentRepository } from "../../application/ports.js";
 import type { Payment } from "../../domain/models.js";
@@ -14,7 +14,7 @@ const PAYMENT_COLUMNS = `
  * Sales-owned PostgreSQL adapter for payments.
  */
 export class PostgresPaymentRepository implements PaymentRepository {
-  constructor(private readonly db: PostgresDatabase) {}
+  constructor(private readonly db: SqlExecutor) {}
 
   async create(payment: Payment): Promise<void> {
     await this.db.query(`INSERT INTO app.payment (id, orderid, method, status, amountminor, currency,

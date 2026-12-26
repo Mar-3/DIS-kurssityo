@@ -12,6 +12,7 @@ export * from "./application/ports.js";
 export * from "./application/product-lookup.service.js";
 export * from "./application/receipt.service.js";
 export * from "./application/sale-completion.service.js";
+export * from "./application/sales-outbox.dispatcher.js";
 export * from "./composition.js";
 export * from "./domain/ean.js";
 export * from "./domain/errors.js";
