@@ -33,6 +33,8 @@ services:
       context: ../backend
       dockerfile: Dockerfile
     container_name: bean-counter-api
+    # The API exits when a database is unreachable at startup; keep trying until it is back.
+    restart: on-failure
     environment:
       NODE_ENV: development
       HOST: 0.0.0.0

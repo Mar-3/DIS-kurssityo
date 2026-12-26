@@ -8,7 +8,10 @@ server {
 
     # The backend is a separate service; the browser only ever talks to this origin.
     location /api/ {
-        proxy_pass ${API_UPSTREAM};
+        # A variable makes nginx look the address up again: the API can get a new one when it restarts.
+        resolver ${NGINX_LOCAL_RESOLVERS} valid=5s;
+        set $api_upstream ${API_UPSTREAM};
+        proxy_pass $api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
