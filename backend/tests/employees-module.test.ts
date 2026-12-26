@@ -224,6 +224,8 @@ test("the audit log shows who changed Inventory and who made each order and paym
     const cardOrder = await newOrder("two");
     const { data: { payment } } = await (await send(cashier.cookie, `/sales/orders/${cardOrder}/payments/card`, {}, "card")).json() as { data: { payment: { id: string } } };
     assert.equal((await send(cashier.cookie, `/sales/dev/card-payments/${payment.id}/outcome`, { status: "failed" }, "outcome")).status, 200);
+    assert.equal((await send(cashier.cookie, `/sales/orders/${cardOrder}/cancel`, {}, "cancel")).status, 200);
+    assert.equal((await send(cashier.cookie, `/sales/orders/${cardOrder}/cancel`, {}, "cancel")).status, 200);
 
     const admin = await login(baseUrl, "admin1");
     const response = await fetch(`${baseUrl}/api/employees/audit-logs`, { headers: { Cookie: admin.cookie } });
@@ -236,6 +238,7 @@ test("the audit log shows who changed Inventory and who made each order and paym
       ["CREATE_ORDER", "cashier1", true],
       ["START_CARD_PAYMENT", "cashier1", true],
       ["CARD_PAYMENT_FAILED", "cashier1", false],
+      ["CANCEL_ORDER", "cashier1", true],
     ]);
     assert.equal(entries[5]!.resource_id, payment.id);
   });

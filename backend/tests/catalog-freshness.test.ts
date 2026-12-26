@@ -52,3 +52,14 @@ test("health names the failing dependency without exposing the error", async () 
     { status: 503, body: { data: { status: "unavailable", checks: { salesDatabase: "ok", catalogReplication: "failing" } } } },
   );
 });
+
+test("refreshing a cart takes the price checkout will confirm, not the outdated copy", async () => {
+  const current = { ...coffee, unitPriceMinor: coffee.unitPriceMinor + 100 };
+  const sales = createSalesModule({ productCatalog: new MemoryProductCatalogRepository(sampleProducts), catalogSource: { findByEan: async () => current } });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  const request = { cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "k" };
+  await assert.rejects(sales.checkout.checkout(request), PriceChangedError);
+  await sales.carts.refreshPrices(cart.id);
+  assert.equal((await sales.checkout.checkout(request)).totalMinor, current.unitPriceMinor);
+});

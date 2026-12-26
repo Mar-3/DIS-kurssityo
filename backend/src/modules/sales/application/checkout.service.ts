@@ -34,23 +34,18 @@ export class CheckoutService {
     requireIdentifier(input.customerId, "customerId");
     requireIdentifier(input.employeeId, "employeeId");
     requireIdentifier(input.idempotencyKey, "idempotencyKey");
-    // Holding the cart until it is marked checked out keeps it to one order and stops late edits.
-    return this.carts.withLock(input.cartId, () => this.checkoutLocked(input));
-  }
-
-  private async checkoutLocked(input: CheckoutRequest): Promise<CustomerOrder> {
     const requestFingerprint = JSON.stringify({
       cartId: input.cartId,
       customerId: input.customerId,
       employeeId: input.employeeId,
     });
-    const prior = await this.findPrior(input, requestFingerprint);
-    if (prior) return prior;
     try {
-      return await this.createOrder(input, requestFingerprint);
+      // Holding the cart until it is marked checked out keeps it to one order and stops late edits.
+      return await this.carts.withLock(input.cartId, async () =>
+        (await this.findPrior(input, requestFingerprint)) ?? this.createOrder(input, requestFingerprint));
     } catch (error) {
-      // A simultaneous request with the same key may have created the order first. That can surface here
-      // as a key conflict, a checked-out cart or missing stock: answer with the order it created.
+      // The order may exist anyway: another API instance created it first, or its commit
+      // succeeded but the confirmation was lost. Answer with that order.
       const created = await this.findPrior(input, requestFingerprint);
       if (created) return created;
       throw error;

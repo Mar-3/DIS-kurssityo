@@ -3,7 +3,7 @@ import test from "node:test";
 import { createSalesModule } from "../src/modules/sales/composition.js";
 import { CartNotEditableError } from "../src/modules/sales/domain/errors.js";
 import { sampleProducts } from "../src/modules/sales/infrastructure/memory/fixtures.js";
-import { MemoryProductCatalogRepository } from "../src/modules/sales/infrastructure/memory/memory-repositories.js";
+import { MemoryOrderRepository, MemoryProductCatalogRepository } from "../src/modules/sales/infrastructure/memory/memory-repositories.js";
 
 const COFFEE = "4006381333931";
 const BREAD = "5901234123457";
@@ -53,4 +53,22 @@ test("an edit during checkout cannot reopen the cart", async () => {
   await assert.rejects(sales.carts.addItem(cart.id, BREAD, 1), CartNotEditableError);
   assert.equal((await checkout).items.length, 1);
   assert.equal((await sales.cartRepository.findById(cart.id))?.status, "checked_out");
+});
+
+test("a price refresh does not lose an item scanned at the same time", async () => {
+  const sales = fixture();
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  await Promise.all([sales.carts.refreshPrices(cart.id), sales.carts.addItem(cart.id, BREAD, 1)]);
+  assert.deepEqual((await sales.carts.get(cart.id)).items.map(({ ean }) => ean), [COFFEE, BREAD]);
+});
+
+test("checkout returns the order when it was saved but the confirmation was lost", async () => {
+  const orders = new MemoryOrderRepository();
+  const create = orders.create.bind(orders);
+  orders.create = async (order) => { await create(order); throw new Error("confirmation lost"); };
+  const sales = createSalesModule({ orderRepository: orders });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 1);
+  assert.equal((await sales.checkout.checkout(request(cart.id, "lost"))).status, "pending_payment");
 });

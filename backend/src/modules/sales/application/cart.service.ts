@@ -108,11 +108,17 @@ export class CartService {
 
   /** Moves every line to its current price, after checkout reported PRICE_CHANGED and the cashier accepted it. */
   async refreshPrices(cartId: Id): Promise<ShoppingCart> {
+    return this.carts.withLock(cartId, () => this.refreshPricesLocked(cartId));
+  }
+
+  private async refreshPricesLocked(cartId: Id): Promise<ShoppingCart> {
     const cart = await this.loadOpen(cartId);
     const items: CartItem[] = [];
     let currency: string | null = null;
-    for (const item of cart.items) {
-      const product = await this.products.findByEan(item.ean);
+    // The same source checkout confirms prices against, so the refreshed cart is accepted there.
+    const products = await Promise.all(cart.items.map((item) => this.products.findCurrentByEan(item.ean)));
+    for (const [index, item] of cart.items.entries()) {
+      const product = products[index]!;
       if (!product.active) throw new ProductInactiveError(item.ean);
       if (currency !== null && currency !== product.currency) throw new CurrencyMismatchError(currency, product.currency);
       currency = product.currency;
