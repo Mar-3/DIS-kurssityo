@@ -22,10 +22,15 @@ CREATE TABLE app.customerorder (
     createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
     paidat TIMESTAMPTZ,
     completedat TIMESTAMPTZ,
+    customerrecordid BIGINT REFERENCES app.customer(id) ON DELETE RESTRICT,
     UNIQUE (employeeid, idempotencykey)
 );
 -- A cart becomes at most one order.
 CREATE UNIQUE INDEX customerorder_one_per_cart_uq ON app.customerorder (cartid);
+CREATE INDEX customerorder_customer_idx ON app.customerorder (customerrecordid) WHERE customerrecordid IS NOT NULL;
+CREATE INDEX customerorder_unpaid_idx ON app.customerorder (createdat) WHERE status = 'pending_payment';
+COMMENT ON COLUMN app.customerorder.customerid IS 'Customer reference as entered at checkout, for example walk-in.';
+COMMENT ON COLUMN app.customerorder.customerrecordid IS 'Set when the entered reference is a known customer number; null for walk-ins.';
 COMMENT ON COLUMN app.customerorder.employeeid IS 'Employees-owned ID; validated from trusted auth context, no cross-database FK.';
 COMMENT ON COLUMN app.customerorder.roleid IS 'Optional historical role ID snapshot; never used for authorization.';
 
@@ -40,6 +45,7 @@ CREATE TABLE app.orderitem (
     linetotalminor BIGINT NOT NULL CHECK (linetotalminor >= 0),
     currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$')
 );
+CREATE INDEX orderitem_order_idx ON app.orderitem (orderid);
 COMMENT ON COLUMN app.orderitem.productid IS 'Inventory-owned product ID; immutable item snapshots remain readable if the catalog changes.';
 
 CREATE TABLE app.payment (
@@ -61,6 +67,7 @@ CREATE TABLE app.payment (
     UNIQUE (idempotencyscope, idempotencykey)
 );
 
+CREATE INDEX payment_order_idx ON app.payment (orderid);
 -- An order can be paid only once.
 CREATE UNIQUE INDEX payment_one_success_per_order_uq ON app.payment (orderid) WHERE status = 'succeeded';
 

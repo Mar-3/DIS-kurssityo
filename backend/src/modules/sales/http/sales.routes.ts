@@ -42,7 +42,7 @@ export function registerSalesRoutes(
 
   router.post("/carts", ...(guards.cartManage ?? []), asyncRoute(async (req, res) => {
     const body = optionalObject(req.body);
-    const customerId = body.customerId === undefined ? undefined : requiredString(body.customerId, "customerId");
+    const customerId = body.customerId === undefined ? undefined : requiredString(body.customerId, "customerId", 200);
     res.status(201).json({ data: { cart: await sales.carts.create(customerId) } });
   }));
 
@@ -72,7 +72,7 @@ export function registerSalesRoutes(
     if (!employeeId) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
     const order = await sales.checkout.checkout({
       cartId: requiredString(body.cartId, "cartId"),
-      customerId: requiredString(body.customerId, "customerId"),
+      customerId: requiredString(body.customerId, "customerId", 200),
       employeeId,
       idempotencyKey: requiredIdempotencyKey(req),
     });
@@ -86,6 +86,14 @@ export function registerSalesRoutes(
     const orderId = requiredParam(req, "orderId");
     const order = await sales.checkout.get(orderId);
     if (!order) throw new OrderNotFoundError(orderId);
+    res.json({ data: { order } });
+  }));
+
+  router.post("/orders/:orderId/cancel", ...(guards.orderCreate ?? []), asyncRoute(async (req, res) => {
+    const order = await sales.cancellation.cancel(requiredParam(req, "orderId"));
+    auditAs(res, {
+      action: "CANCEL_ORDER", resourceType: "order", resourceId: order.id, summary: { totalMinor: order.totalMinor, currency: order.currency },
+    });
     res.json({ data: { order } });
   }));
 
@@ -150,9 +158,12 @@ function optionalObject(value: unknown): Record<string, unknown> {
   return requiredObject(value);
 }
 
-function requiredString(value: unknown, field: string): string {
+function requiredString(value: unknown, field: string, maxLength?: number): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new RequestValidationError(`${field} must be a non-empty string.`);
+  }
+  if (maxLength !== undefined && value.length > maxLength) {
+    throw new RequestValidationError(`${field} must not exceed ${maxLength} characters.`);
   }
   return value;
 }
@@ -169,7 +180,7 @@ function requiredNumber(value: unknown, field: string): number {
 }
 
 function requiredIdempotencyKey(request: Request): string {
-  return requiredString(request.get("Idempotency-Key"), "Idempotency-Key");
+  return requiredString(request.get("Idempotency-Key"), "Idempotency-Key", 200);
 }
 
 export const salesRequestErrorHandler: ErrorRequestHandler = (error, _request, _response, next) => {
@@ -209,7 +220,7 @@ function statusFor(code: string): number {
   if (code === "PAYMENT_PROVIDER_UNAVAILABLE") return 503;
   if (["INVALID_EAN", "INVALID_QUANTITY", "INVALID_PRICE", "INSUFFICIENT_CASH"].includes(code)) return 422;
   if (["PRODUCT_NOT_FOUND", "CART_NOT_FOUND", "CART_ITEM_NOT_FOUND", "ORDER_NOT_FOUND", "PAYMENT_NOT_FOUND", "RECEIPT_NOT_FOUND"].includes(code)) return 404;
-  if (["CART_EXPIRED", "CART_NOT_EDITABLE", "EMPTY_CART", "PRICE_CHANGED", "INSUFFICIENT_STOCK", "PRODUCT_INACTIVE", "ORDER_NOT_PAYABLE", "IDEMPOTENCY_CONFLICT", "PAYMENT_ALREADY_FINAL", "PAYMENT_IN_PROGRESS", "SALE_NOT_COMPLETED", "CURRENCY_MISMATCH"].includes(code)) return 409;
+  if (["CART_EXPIRED", "CART_NOT_EDITABLE", "EMPTY_CART", "PRICE_CHANGED", "INSUFFICIENT_STOCK", "PRODUCT_INACTIVE", "ORDER_NOT_PAYABLE", "ORDER_NOT_CANCELLABLE", "IDEMPOTENCY_CONFLICT", "PAYMENT_ALREADY_FINAL", "PAYMENT_IN_PROGRESS", "SALE_NOT_COMPLETED", "CURRENCY_MISMATCH"].includes(code)) return 409;
   return 400;
 }
 

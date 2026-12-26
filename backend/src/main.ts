@@ -91,19 +91,20 @@ const salesCatalog = salesDatabase
   : new MemoryProductCatalogRepository(inventoryDatabase ? [] : sampleProducts);
 // Inventory's warehouse billing view reads customer purchase summaries through this port.
 const salesReceipts = salesDatabase ? new PostgresReceiptRepository(salesDatabase) : new MemoryReceiptRepository();
-const toCustomerPurchase = async (receipt: SalesReceipt): Promise<WarehouseReceiptSummary> => ({
+const toCustomerPurchase = (receipt: SalesReceipt): WarehouseReceiptSummary => ({
   id: receipt.orderId,
   type: "customer_purchase",
   occurredAt: receipt.issuedAt,
   reference: receipt.receiptNumber,
   counterparty: { id: receipt.customerId },
-  lines: await Promise.all(receipt.items.map(async (item) => ({
-    productId: (await salesCatalog.findByEan(item.productEan))?.productId ?? "",
+  // The product ID comes from the sale itself: an EAN can later be reused for another product.
+  lines: receipt.items.map((item) => ({
+    productId: item.productId,
     productName: item.productName,
     ean: item.productEan,
     quantity: item.quantity,
     unitPriceMinor: item.unitPriceMinor,
-  }))),
+  })),
   totalMinor: receipt.totalMinor,
   currency: receipt.currency,
 });
@@ -122,7 +123,7 @@ const inventoryModule = createInventoryModule(moduleContext, {
   repository: inventoryRepository,
   salesReceiptReader: {
     async listCustomerPurchaseReceipts() {
-      return Promise.all((await salesReceipts.list()).map(toCustomerPurchase));
+      return (await salesReceipts.list()).map(toCustomerPurchase);
     },
     async getCustomerPurchaseReceipt(orderId: string) {
       const receipt = await salesReceipts.findByOrderId(orderId);
@@ -236,26 +237,26 @@ if (config.environment === "development") {
     logger.error({ reason: error instanceof Error ? error.message : "Unknown error" }, "Demo transactions could not be completed; continuing without them");
   });
 }
+const salesModule = createSalesModule({
+  productCatalog: salesCatalog,
+  receiptRepository: salesReceipts,
+  ...(salesDatabase ? {
+    orderRepository: new PostgresOrderRepository(salesDatabase),
+    paymentRepository: new PostgresPaymentRepository(salesDatabase),
+    saleTransaction: new PostgresSaleTransaction(salesDatabase),
+  } : {}),
+  outboxRepository: salesOutbox,
+  inventorySalesPort,
+  stockReservations,
+  ...(salesDatabase && inventoryDatabase ? { catalogSource } : {}),
+});
 const app = createApp({
   config,
   logger,
   modules: {
     employees: createEmployeesRouter(moduleContext, employeeDependencies),
     inventory: inventoryModule.router,
-    sales: createSalesRouter(moduleContext, {
-      productCatalog: salesCatalog,
-      receiptRepository: salesReceipts,
-      ...(salesDatabase ? {
-        orderRepository: new PostgresOrderRepository(salesDatabase),
-        paymentRepository: new PostgresPaymentRepository(salesDatabase),
-        saleTransaction: new PostgresSaleTransaction(salesDatabase),
-      } : {}),
-      outboxRepository: salesOutbox,
-      inventorySalesPort,
-      stockReservations,
-      auditRecorder,
-      ...(salesDatabase && inventoryDatabase ? { catalogSource } : {}),
-    }),
+    sales: createSalesRouter(moduleContext, { auditRecorder }, salesModule),
   },
   healthChecks: {
     ...(employeesDatabase ? { employeesDatabase: () => employeesDatabase.checkHealth() } : {}),
@@ -284,6 +285,14 @@ const salesRetry = setInterval(() => {
   }).finally(() => { dispatchingSales = false; });
 }, 1_000);
 salesRetry.unref();
+const unpaidOrderExpiry = setInterval(() => {
+  void salesModule.cancellation.expireUnpaid().then((expired) => {
+    if (expired) logger.info({ count: expired }, "Cancelled expired unpaid orders");
+  }).catch((error: unknown) => {
+    logger.error({ errorName: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Expiring unpaid orders failed");
+  });
+}, 60_000);
+unpaidOrderExpiry.unref();
 server.listen(config.port, config.host, () => {
   logger.info({ port: config.port, host: config.host }, `Bean Counter API listening on ${config.host}:${config.port}`);
 });

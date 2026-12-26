@@ -16,6 +16,8 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
       appError = new AppError(400, "MALFORMED_JSON", "The request body contains malformed JSON.");
     } else if (isBodyParserError(error, "entity.too.large")) {
       appError = new AppError(413, "PAYLOAD_TOO_LARGE", "The request body exceeds the allowed size.");
+    } else if (error instanceof URIError) {
+      appError = new AppError(400, "MALFORMED_URL", "The request URL contains malformed encoding.");
     } else {
       appError = new AppError(500, "INTERNAL_ERROR", "An unexpected error occurred.");
     }

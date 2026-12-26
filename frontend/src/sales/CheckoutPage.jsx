@@ -145,6 +145,11 @@ export default function CheckoutPage() {
     }
   }
 
+  async function cancelOrder() {
+    const result = await run(() => api(`/sales/orders/${order.id}/cancel`, { method: 'POST' }), 'Order cancelled');
+    if (result?.order) newSale();
+  }
+
   function newSale() {
     setCart(null);
     setOrder(null);
@@ -225,7 +230,7 @@ export default function CheckoutPage() {
           </Card>
 
           {order && !receipt && (
-            <Card title={`Payment · order ${order.id.slice(0, 8)}`} actions={<StatusBadge status={order.status} />}>
+            <Card title={`Payment · order ${order.id.slice(0, 8)}`} actions={<><StatusBadge status={order.status} /><button type="button" className="small danger" onClick={cancelOrder} disabled={busy || cardPending}>Cancel order</button></>}>
               <div className="stack">
                 <div className="pay-methods">
                   <button type="button" aria-pressed={method === 'cash'} onClick={() => setMethod('cash')} disabled={cardPending || cardUnclear}>Cash</button>

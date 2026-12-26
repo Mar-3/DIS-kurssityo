@@ -91,6 +91,14 @@ export class MemoryOrderRepository implements OrderRepository {
     return order ? cloneOrder(order) : null;
   }
 
+  async findUnpaidCreatedBefore(cutoff: string, limit: number): Promise<readonly Id[]> {
+    return [...this.orders.values()]
+      .filter((order) => order.status === "pending_payment" && order.createdAt < cutoff)
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+      .slice(0, limit)
+      .map((order) => order.id);
+  }
+
   async save(order: CustomerOrder): Promise<void> {
     this.orders.set(order.id, cloneOrder(order));
   }

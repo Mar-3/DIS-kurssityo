@@ -15,6 +15,7 @@ export type SalesErrorCode =
   | "INSUFFICIENT_STOCK"
   | "ORDER_NOT_FOUND"
   | "ORDER_NOT_PAYABLE"
+  | "ORDER_NOT_CANCELLABLE"
   | "IDEMPOTENCY_CONFLICT"
   | "INSUFFICIENT_CASH"
   | "PAYMENT_NOT_FOUND"
@@ -135,6 +136,12 @@ export class OrderNotFoundError extends SalesError {
 export class OrderNotPayableError extends SalesError {
   constructor(orderId: string) {
     super("ORDER_NOT_PAYABLE", `Order '${orderId}' is not awaiting payment.`, { orderId });
+  }
+}
+
+export class OrderNotCancellableError extends SalesError {
+  constructor(orderId: string) {
+    super("ORDER_NOT_CANCELLABLE", `Order '${orderId}' is already paid and cannot be cancelled.`, { orderId });
   }
 }
 

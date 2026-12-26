@@ -2,7 +2,7 @@
 erDiagram
     customer {
         BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        VARCHAR_200 name "NOT NULL; legacy customer master, not referenced by runtime orders"
+        VARCHAR_200 name "NOT NULL; customer master"
         VARCHAR_254 email
         TIMESTAMPTZ createdat "NOT NULL DEFAULT now()"
     }
@@ -10,7 +10,8 @@ erDiagram
     customerorder {
         UUID id PK
         UUID cartid "NOT NULL"
-        VARCHAR_200 customerid "NOT NULL; customer identifier snapshot, NO FK"
+        VARCHAR_200 customerid "NOT NULL; customer reference as entered, NO FK"
+        BIGINT customerrecordid FK "NULLABLE; set when the reference is a known customer number"
         VARCHAR_80 employeeid "NOT NULL; EMPLOYEES ID NO FK"
         BIGINT roleid "OPTIONAL HISTORICAL SNAPSHOT"
         VARCHAR_24 status "NOT NULL DEFAULT pending_payment; CHECK pending_payment, paid, completed, cancelled, refund_pending, refunded"
@@ -91,6 +92,7 @@ erDiagram
         TIMESTAMPTZ updatedat "NOT NULL"
     }
 
+    customer |o--o{ customerorder : "places"
     customerorder ||--o{ orderitem : "contains"
     customerorder ||--o{ payment : "has payments"
     customerorder ||--o| receipt : "produces"

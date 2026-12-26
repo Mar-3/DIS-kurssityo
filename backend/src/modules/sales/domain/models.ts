@@ -110,7 +110,7 @@ export interface Receipt {
   items: Array<
     Pick<
       OrderItem,
-      "productEan" | "productName" | "quantity" | "unitPriceMinor" | "lineTotalMinor"
+      "productId" | "productEan" | "productName" | "quantity" | "unitPriceMinor" | "lineTotalMinor"
     >
   >;
   totalMinor: MinorUnits;

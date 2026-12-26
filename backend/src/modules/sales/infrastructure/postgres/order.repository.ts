@@ -2,6 +2,7 @@ import { pgConstraint, pgErrorCode, type SqlExecutor, type SqlClient } from "../
 import { ConflictError, NotFoundError } from "../../../../shared/errors/app-error.js";
 import type { OrderRepository } from "../../application/ports.js";
 import type { CustomerOrder, Id, OrderItem } from "../../domain/models.js";
+import { isUuid } from "./uuid.js";
 
 type Row = Record<string, unknown>;
 type Queryable = Pick<SqlClient, "query">;
@@ -27,11 +28,12 @@ export class PostgresOrderRepository implements OrderRepository {
       const inserted = await client.query(
         `INSERT INTO app.customerorder (id, cartid, customerid, employeeid, roleid, status, currency,
                                         subtotalminor, totalminor, idempotencykey, requestfingerprint,
-                                        createdat, paidat, completedat)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+                                        createdat, paidat, completedat, customerrecordid)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                 (SELECT id FROM app.customer WHERE id = $15::bigint))`,
         [order.id, order.cartId, order.customerId, order.employeeId, null,
          order.status, order.currency, order.subtotalMinor, order.totalMinor, order.idempotencyKey,
-         order.requestFingerprint, order.createdAt, order.paidAt ?? null, order.completedAt ?? null],
+         order.requestFingerprint, order.createdAt, order.paidAt ?? null, order.completedAt ?? null, customerRecordId(order.customerId)],
       ).catch(uniqueConflict({
         customerorder_employeeid_idempotencykey_key: "The idempotency key was already used for a different order.",
         customerorder_one_per_cart_uq: "An order was already created from this cart.",
@@ -64,6 +66,7 @@ export class PostgresOrderRepository implements OrderRepository {
   }
 
   async findById(orderId: Id): Promise<CustomerOrder | null> {
+    if (!isUuid(orderId)) return null;
     const result = await this.db.query(
       `SELECT ${ORDER_COLUMNS} FROM app.customerorder o WHERE o.id = $1`,
       [orderId],
@@ -86,6 +89,17 @@ export class PostgresOrderRepository implements OrderRepository {
     return mapOrder(result.rows[0], items);
   }
 
+  async findUnpaidCreatedBefore(cutoff: string, limit: number): Promise<readonly Id[]> {
+    const result = await this.db.query(
+      `SELECT o.id FROM app.customerorder o
+       WHERE o.status = 'pending_payment' AND o.createdat < $1
+         AND NOT EXISTS (SELECT 1 FROM app.payment p WHERE p.orderid = o.id AND p.status IN ('pending', 'processing'))
+       ORDER BY o.createdat LIMIT $2`,
+      [cutoff, limit],
+    );
+    return result.rows.map((row: Row) => String(row.id));
+  }
+
   private async loadOrderItems(orderId: Id, currency: string): Promise<OrderItem[]> {
     const result = await this.db.query(
       `SELECT ${ITEM_COLUMNS} FROM app.orderitem i WHERE i.orderid = $1 ORDER BY i.id`,
@@ -103,6 +117,12 @@ export class PostgresOrderRepository implements OrderRepository {
       currency,
     }));
   }
+}
+
+/** The cashier may enter a customer number; other references, such as "walk-in", stay unlinked. */
+function customerRecordId(customerId: string): string | null {
+  const value = customerId.trim();
+  return /^[1-9]\d{0,17}$/.test(value) ? value : null;
 }
 
 function pgToIso(value: unknown): string | undefined {

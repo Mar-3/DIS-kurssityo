@@ -26,7 +26,7 @@ test('fresh database initialization allocates only module-owned tables', () => {
     'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product', 'product',
     'supplier', 'supplier', 'supplier', 'supplyorder', 'supplyorder', 'supplyorderproduct',
   ].sort());
-  assert.deepEqual(references(sales).sort(), ['customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
+  assert.deepEqual(references(sales).sort(), ['customer', 'customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
   assert.match(sales, /employeeid VARCHAR\(80\) NOT NULL,\s*roleid BIGINT,/);
   assert.match(sales, /productid BIGINT NOT NULL,/);
   assert.match(sales, /GRANT SELECT ON app\.product TO sales_application/);

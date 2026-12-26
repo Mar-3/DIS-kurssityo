@@ -52,6 +52,7 @@ export class SaleCompletionService {
       employeeId: order.employeeId,
       currency: order.currency,
       items: order.items.map((item) => ({
+        productId: item.productId,
         productEan: item.productEan,
         productName: item.productName,
         quantity: item.quantity,

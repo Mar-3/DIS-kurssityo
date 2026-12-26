@@ -8,6 +8,7 @@ import { salesPermissions } from "./permissions.js";
 
 export * from "./application/cart.service.js";
 export * from "./application/checkout.service.js";
+export * from "./application/order-cancellation.service.js";
 export * from "./application/payment.service.js";
 export * from "./application/ports.js";
 export * from "./application/product-lookup.service.js";
@@ -26,9 +27,12 @@ export * from "./infrastructure/postgres/index.js";
 export * from "./permissions.js";
 
 /** Composes Sales-owned services and routes with shared app middleware contracts. */
-export function createSalesRouter(context: ModuleContext, options: SalesModuleOptions = {}): Router {
+export function createSalesRouter(
+  context: ModuleContext,
+  options: SalesModuleOptions = {},
+  sales: ReturnType<typeof createSalesModule> = createSalesModule(options),
+): Router {
   const router = Router();
-  const sales = createSalesModule(options);
   const guards: SalesRouteGuards = {
     productRead: [context.authenticate, context.requirePermissions([salesPermissions.productRead])],
     cartManage: [context.authenticate, context.requirePermissions([salesPermissions.cartManage])],

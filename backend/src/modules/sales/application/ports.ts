@@ -28,6 +28,8 @@ export interface OrderRepository {
   save(order: CustomerOrder): Promise<void>;
   findById(orderId: Id): Promise<CustomerOrder | null>;
   findByIdempotencyKey(scope: string, key: string): Promise<CustomerOrder | null>;
+  /** IDs of orders still awaiting payment, oldest first. May leave out orders with a payment in progress. */
+  findUnpaidCreatedBefore(cutoff: string, limit: number): Promise<readonly Id[]>;
 }
 
 export interface PaymentRepository {

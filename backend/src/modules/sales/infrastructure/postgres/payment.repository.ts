@@ -2,6 +2,7 @@ import { pgConstraint, pgErrorCode, type SqlExecutor } from "../../../../shared/
 import { ConflictError, NotFoundError } from "../../../../shared/errors/app-error.js";
 import type { PaymentRepository } from "../../application/ports.js";
 import type { Payment } from "../../domain/models.js";
+import { isUuid } from "./uuid.js";
 
 type Row = Record<string, unknown>;
 
@@ -43,6 +44,7 @@ export class PostgresPaymentRepository implements PaymentRepository {
   }
 
   async findById(paymentId: string): Promise<Payment | null> {
+    if (!isUuid(paymentId)) return null;
     const result = await this.db.query(
       `SELECT ${PAYMENT_COLUMNS} FROM app.payment p WHERE p.id = $1`,
       [paymentId],
@@ -51,6 +53,7 @@ export class PostgresPaymentRepository implements PaymentRepository {
   }
 
   async findByOrderId(orderId: string): Promise<Payment[]> {
+    if (!isUuid(orderId)) return [];
     const result = await this.db.query(
       `SELECT ${PAYMENT_COLUMNS} FROM app.payment p WHERE p.orderid = $1 ORDER BY p.createdat`,
       [orderId],

@@ -13,7 +13,10 @@ import {
   InvalidEanError,
   InvalidPriceError,
   InvalidQuantityError,
+  OrderNotCancellableError,
   OrderNotFoundError,
+  OrderNotPayableError,
+  PaymentInProgressError,
   PaymentProviderUnavailableError,
   PriceChangedError,
   ProductInactiveError,
@@ -274,4 +277,50 @@ test("receipt lookup distinguishes missing orders from orders without a complete
   await assert.rejects(sales.receipts.getByOrderId("missing"), OrderNotFoundError);
   const order = await createOrder(sales);
   await assert.rejects(sales.receipts.getByOrderId(order.id), /has not completed payment/);
+});
+
+test("an unpaid order can be cancelled once and then not paid; a paid order cannot be cancelled", async () => {
+  const sales = fixture();
+  const order = await createOrder(sales);
+  const card = await sales.payments.beginCard(order.id, "card-1");
+  await assert.rejects(sales.cancellation.cancel(order.id), PaymentInProgressError, "the card may still be charged");
+  await sales.payments.applyCardOutcome(card.id, "cancelled");
+  assert.equal((await sales.cancellation.cancel(order.id)).status, "cancelled");
+  assert.equal((await sales.cancellation.cancel(order.id)).status, "cancelled", "repeating is harmless");
+  await assert.rejects(sales.payments.confirmCash(order.id, 5000, "cash-1"), OrderNotPayableError);
+  await assert.rejects(sales.cancellation.cancel("missing"), OrderNotFoundError);
+
+  const paid = fixture();
+  const paidOrder = await createOrder(paid);
+  await paid.payments.confirmCash(paidOrder.id, 5000, "cash-1");
+  await assert.rejects(paid.cancellation.cancel(paidOrder.id), OrderNotCancellableError);
+});
+
+test("unpaid orders expire after a day, except while a card payment is in progress", async () => {
+  const sales = fixture();
+  const order = await createOrder(sales);
+  sales.advanceTime(24 * 60 * 60 * 1000);
+  assert.equal(await sales.cancellation.expireUnpaid(), 0);
+  sales.advanceTime(1);
+  const card = await sales.payments.beginCard(order.id, "card-1");
+  assert.equal(await sales.cancellation.expireUnpaid(), 0);
+  await sales.payments.applyCardOutcome(card.id, "failed");
+  assert.equal(await sales.cancellation.expireUnpaid(), 1);
+  assert.equal((await sales.checkout.get(order.id))?.status, "cancelled");
+});
+
+test("receipt lines carry the product ID that was sold", async () => {
+  const sales = fixture();
+  const order = await createOrder(sales);
+  const { receipt } = await sales.payments.confirmCash(order.id, 5000, "cash-1");
+  assert.equal(receipt.items[0]?.productId, "product-1");
+});
+
+test("cancelling an order releases its reserved stock", async () => {
+  const released: string[] = [];
+  const sales = createSalesModule({ stockReservations: { async reserve() { return []; }, async release(orderId) { released.push(orderId); } } });
+  const order = await createOrder(sales);
+  assert.deepEqual(released, []);
+  await sales.cancellation.cancel(order.id);
+  assert.deepEqual(released, [order.id]);
 });

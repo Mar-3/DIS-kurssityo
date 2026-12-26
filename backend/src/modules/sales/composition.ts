@@ -15,6 +15,7 @@ import type {
 } from "./application/ports.js";
 import { CartService } from "./application/cart.service.js";
 import { CheckoutService } from "./application/checkout.service.js";
+import { OrderCancellationService } from "./application/order-cancellation.service.js";
 import { PaymentService } from "./application/payment.service.js";
 import { ProductLookupService } from "./application/product-lookup.service.js";
 import { ReceiptService } from "./application/receipt.service.js";
@@ -71,6 +72,7 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   });
   const completion = new SaleCompletionService(orderRepository, paymentRepository, receiptRepository, outboxRepository, ids, clock, options.inventorySalesPort, saleTransaction);
   const payments = new PaymentService(orderRepository, paymentRepository, ids, clock, completion, cardPaymentProvider, stockHold);
+  const cancellation = new OrderCancellationService(orderRepository, saleTransaction, clock, stockHold);
   const receipts = new ReceiptService(orderRepository, receiptRepository);
 
   return {
@@ -84,6 +86,7 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
     carts,
     checkout,
     payments,
+    cancellation,
     receipts,
   };
 }

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 import { SalesOutboxDispatcher } from "../../src/modules/sales/application/sales-outbox.dispatcher.js";
 import { createSalesModule } from "../../src/modules/sales/composition.js";
+import { OrderNotFoundError, PaymentNotFoundError } from "../../src/modules/sales/domain/errors.js";
 import type { SaleCompletedEvent } from "../../src/modules/sales/domain/models.js";
 import { MemoryProductCatalogRepository } from "../../src/modules/sales/infrastructure/memory/memory-repositories.js";
 import {
@@ -97,4 +98,60 @@ test("the stored event is redelivered unchanged, once, across two workers", { sk
   assert.equal(sent[1], sent[0], "Inventory fingerprints the serialized event");
   assert.deepEqual(await outbox.listUndelivered(10), []);
   assert.equal((await db.query("SELECT status FROM app.salesoutbox")).rows[0]!.status, "delivered");
+});
+
+test("cancelling and paying an order at the same time: exactly one wins", { skip }, async () => {
+  const sales = module();
+  for (let round = 0; round < 10; round += 1) {
+    const order = await createOrder(sales);
+    const [paid, cancelled] = await Promise.allSettled([
+      sales.payments.confirmCash(order.id, 1000, `race-${round}`),
+      sales.cancellation.cancel(order.id),
+    ]);
+    assert.notEqual(paid.status, cancelled.status);
+    assert.equal((await sales.checkout.get(order.id))?.status, paid.status === "fulfilled" ? "completed" : "cancelled");
+  }
+});
+
+test("expiry cancels only old unpaid orders without a card payment in progress", { skip }, async () => {
+  const sales = module();
+  const [old, withCard, recent] = [await createOrder(sales), await createOrder(sales), await createOrder(sales)];
+  await sales.payments.beginCard(withCard.id, "card");
+  await db.query("UPDATE app.customerorder SET createdat = now() - interval '25 hours' WHERE id = ANY($1::uuid[])", [[old.id, withCard.id]]);
+  assert.equal(await sales.cancellation.expireUnpaid(), 1);
+  const statuses = await Promise.all([old, withCard, recent].map(async (order) => (await sales.checkout.get(order.id))?.status));
+  assert.deepEqual(statuses, ["cancelled", "pending_payment", "pending_payment"]);
+});
+
+test("IDs that are not UUIDs are reported as not found", { skip }, async () => {
+  const sales = module();
+  assert.equal(await sales.checkout.get("not-a-uuid"), null);
+  assert.equal(await sales.receiptRepository.findByOrderId("not-a-uuid"), null);
+  await assert.rejects(sales.payments.confirmCash("not-a-uuid", 1000, "cash"), OrderNotFoundError);
+  await assert.rejects(sales.payments.applyCardOutcome("not-a-uuid", "succeeded"), PaymentNotFoundError);
+  await assert.rejects(sales.cancellation.cancel("not-a-uuid"), OrderNotFoundError);
+});
+
+test("a known customer number links the order to the customer; other references stay unlinked", { skip }, async () => {
+  const sales = module();
+  const customer = String((await db.query("INSERT INTO app.customer (name) VALUES ('Test customer') RETURNING id")).rows[0]!.id);
+  const linked = async (customerId: string) => {
+    const cart = await sales.carts.create();
+    await sales.carts.addItem(cart.id, EAN, 1);
+    const order = await sales.checkout.checkout({ cartId: cart.id, customerId, employeeId: "4", idempotencyKey: cart.id });
+    const row = (await db.query("SELECT customerrecordid FROM app.customerorder WHERE id = $1", [order.id])).rows[0]!;
+    return row.customerrecordid === null ? null : String(row.customerrecordid);
+  };
+  assert.equal(await linked(customer), customer);
+  assert.equal(await linked("walk-in"), null);
+  assert.equal(await linked("999999999"), null);
+});
+
+test("receipts stored without product IDs get them from the order lines", { skip }, async () => {
+  const sales = module();
+  const order = await createOrder(sales);
+  await sales.payments.confirmCash(order.id, 1000, "cash");
+  await db.query("UPDATE app.receipt SET snapshot = jsonb_set(snapshot, '{items,0}', (snapshot #> '{items,0}') - 'productId')");
+  const [receipt] = await sales.receipts.list();
+  assert.equal(receipt?.items[0]?.productId, "1");
 });
