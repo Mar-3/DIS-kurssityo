@@ -43,7 +43,7 @@ docker exec database3 psql -U un3 -d db3 -c "SELECT subname, subenabled FROM pg_
 
 ## Sync standby failure (Inventory, Sales)
 
-A sync primary waits until its standby has flushed each commit. If the standby is down, commits block. The administrator switches the primary to async until the standby recovers:
+A sync primary waits until its standby has flushed each commit. If the standby is down, commits block. PostgreSQL's `statement_timeout` does not end this wait, so the API stops waiting after 12 seconds, answers `503`, and cancels the waiting backend to free its locks and connection. The change then stays on the primary without a standby copy, and a retry with the same idempotency key finds it. Reads keep working, but every write is slow and reported as failed until the administrator switches the primary to async until the standby recovers:
 
 ```sh
 docker exec database3 psql -U un3 -d db3 -c "ALTER SYSTEM SET synchronous_standby_names = ''" -c "SELECT pg_reload_conf()"

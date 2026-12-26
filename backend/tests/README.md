@@ -19,6 +19,8 @@ cd backend && INVENTORY_TEST_DATABASE_URL=postgresql://un2:pw2@127.0.0.1:55433/d
 
 The Sales payment transaction and outbox have opt-in tests in `postgres/sales-postgres.test.ts`, run by the same command when `SALES_TEST_DATABASE_URL` points at a disposable database initialized with `postgres/init/sales/01-schema.sql`. **They empty the Sales transaction tables before each test.**
 
+`postgres/database-timeouts.test.ts` checks the adapter's deadlines, including a commit that waits for a missing synchronous standby. It uses `SALES_TEST_DATABASE_URL`, needs a superuser, and changes `synchronous_standby_names` on that server while it runs, so use a throwaway server.
+
 Database ownership boundary checks live in `database-ownership.test.ts`. They inspect the module initialization SQL, Compose mounts, and gated migration scripts without requiring PostgreSQL. They do not replace live schema, data, sequence, or replication verification.
 
 Employee/shared-auth and cross-module HTTP flows live in `employees-module.test.ts`, including the end-to-end catalog update, checkout, payment, stock deduction, and replay case.
