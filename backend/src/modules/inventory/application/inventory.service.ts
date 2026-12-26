@@ -73,6 +73,10 @@ export class DefaultInventoryService implements InventoryService {
     return product;
   }
 
+  getHeldQuantity(productId: string): Promise<number> {
+    return this.repository.heldQuantity(productId, this.now().toISOString());
+  }
+
   listProducts(filters: {
     readonly query?: string;
     readonly active?: boolean;

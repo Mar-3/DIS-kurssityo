@@ -121,7 +121,8 @@ export function createInventoryRoutes(
 
   router.get("/products/:productId/stock", ...stockRead, validatedHandler({ params: productIdParams }, async (_request, response, { params }) => {
     const product = await service.getProduct(params.productId);
-    response.json({ data: { productId: product.id, quantity: product.stockQuantity, unit: "each", asOf: product.updatedAt } });
+    const heldQuantity = await service.getHeldQuantity(product.id);
+    response.json({ data: { productId: product.id, quantity: product.stockQuantity, heldQuantity, unit: "each", asOf: product.updatedAt } });
   }));
 
   router.post("/products/:productId/stock-adjustments", ...stockAdjust, validatedHandler(

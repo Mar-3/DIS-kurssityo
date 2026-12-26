@@ -653,6 +653,16 @@ export class PostgresInventoryRepository implements InventoryRepository {
     await this.db.transaction((client) => client.query("DELETE FROM app.stockreservation WHERE saleid = $1", [saleId]));
   }
 
+  async heldQuantity(productId: string, now: string): Promise<number> {
+    const key = dbId(productId);
+    if (!key) return 0;
+    const result = await this.db.query(
+      "SELECT coalesce(sum(quantity), 0) AS held FROM app.stockreservation WHERE productid = $1 AND expiresat > $2",
+      [key, now],
+    );
+    return Number(result.rows[0]!.held);
+  }
+
   async applySaleCompleted(input: {
     readonly eventId: string;
     readonly saleId: string;

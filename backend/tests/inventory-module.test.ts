@@ -471,5 +471,8 @@ test("Inventory HTTP enforces auth, permissions, validation, and safe actor iden
     });
     assert.equal(retry.status, 200);
     assert.equal(retry.headers.get("Idempotency-Replayed"), "true");
+    const stock = await fetch(`${baseUrl}/api/inventory/products/${product.id}/stock`, { headers: { Cookie: `bean_counter_session=${warehouse.cookieToken}` } });
+    const stockBody = await stock.json() as { data: { quantity: number; heldQuantity: number } };
+    assert.deepEqual([stockBody.data.quantity, stockBody.data.heldQuantity], [3, 0]);
   });
 });
