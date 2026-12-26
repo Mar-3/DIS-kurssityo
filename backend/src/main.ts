@@ -179,7 +179,7 @@ const toSalesProduct = (product: InventoryProduct): SalesProduct => ({
 const catalogSource = {
   async findByEan(ean: string) {
     try {
-      const product = await inventoryRepository.findProductByEan(ean);
+      const product = await askInventory(inventoryRepository.findProductByEan(ean));
       return product ? toSalesProduct(product) : null;
     } catch (error) {
       logger.warn({ ean, reason: error instanceof Error ? error.name : "UNKNOWN_ERROR" }, "Inventory could not confirm a price at checkout");

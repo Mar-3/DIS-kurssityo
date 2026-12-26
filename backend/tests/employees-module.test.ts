@@ -5,7 +5,7 @@ import { loadConfig } from "../src/config/env.js";
 import { createApp } from "../src/app.js";
 import { createEmployeesRouter, resolveEmployeeAuthorization } from "../src/modules/employees/index.js";
 import { createInventoryModule } from "../src/modules/inventory/index.js";
-import { createSalesRouter } from "../src/modules/sales/index.js";
+import { createSalesRouter, type SalesModuleOptions } from "../src/modules/sales/index.js";
 import type { ModuleContext } from "../src/modules/module-context.js";
 import { requirePermissions, requireRoles } from "../src/http/middleware/authorize.js";
 import { authenticate } from "../src/http/middleware/authenticate.js";
@@ -19,7 +19,10 @@ import { MemoryProductCatalogRepository } from "../src/modules/sales/infrastruct
 import { InMemoryEmployeeRepository } from "../src/modules/employees/infrastructure/memory/employee.repository.js";
 import { ScryptPasswordHasher } from "../src/modules/employees/application/password-hasher.js";
 
-async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemoryEmployeeRepository) => Promise<void>) {
+async function withEmployeeApp(
+  run: (baseUrl: string, employeeRepository: InMemoryEmployeeRepository) => Promise<void>,
+  salesOptions: SalesModuleOptions = {},
+) {
   const previousDemoMode = process.env.EMPLOYEES_DEMO_MODE;
   process.env.EMPLOYEES_DEMO_MODE = "true";
   const config = loadConfig({ NODE_ENV: "development", SESSION_SECRET: "employee-test-secret" });
@@ -75,6 +78,7 @@ async function withEmployeeApp(run: (baseUrl: string, employeeRepository: InMemo
       productCatalog: salesCatalog,
       auditRecorder: employeeRepository,
       inventorySalesPort: { publish: (event) => inventory.saleCompletedConsumer.consume(event).then(() => undefined) },
+      ...salesOptions,
     }),
   } }));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -235,4 +239,22 @@ test("the audit log shows who changed Inventory and who made each order and paym
     ]);
     assert.equal(entries[5]!.resource_id, payment.id);
   });
+});
+
+test("giving up an unconfirmed card payment is recorded with the cashier's name, once", async () => {
+  await withEmployeeApp(async (baseUrl, employees) => {
+    const { cookie } = await login(baseUrl, "cashier1");
+    const post = (path: string, body: unknown = {}) => fetch(`${baseUrl}/api/sales${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie, "Idempotency-Key": "give-up" }, body: JSON.stringify(body),
+    });
+    const { data: { cart } } = await (await post("/carts")).json() as { data: { cart: { id: string } } };
+    await post(`/carts/${cart.id}/items`, { ean: sampleProducts.find((product) => product.active)!.ean, quantity: 1 });
+    const { data: { order } } = await (await post("/orders", { cartId: cart.id, customerId: "walk-in" })).json() as { data: { order: { id: string } } };
+    assert.ok((await post(`/orders/${order.id}/payments/card`)).status >= 500);
+    assert.equal((await post(`/orders/${order.id}/payments/card/cancel`)).status, 200);
+    assert.equal((await post(`/orders/${order.id}/payments/card/cancel`)).status, 200, "nothing left to cancel");
+
+    const entries = (await employees.listRecent(10)).filter((entry) => entry.resourceType === "payment");
+    assert.deepEqual(entries.map((entry) => [entry.action, entry.username]), [["CANCEL_UNCONFIRMED_CARD_PAYMENT", "cashier1"]]);
+  }, { cardPaymentProvider: { async initiate() { throw new Error("terminal offline"); } } });
 });

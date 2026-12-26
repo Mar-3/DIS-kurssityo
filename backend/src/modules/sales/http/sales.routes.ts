@@ -116,7 +116,13 @@ export function registerSalesRoutes(
 
   router.post("/orders/:orderId/payments/card/cancel", ...(guards.cardPayment ?? []), asyncRoute(async (req, res) => {
     if (!resolveEmployee(req)) throw new DependencyUnavailableError("Trusted employee identity is not configured.");
-    res.json({ data: { payment: await sales.payments.cancelUnconfirmedCard(requiredParam(req, "orderId")) } });
+    const payment = await sales.payments.cancelUnconfirmedCard(requiredParam(req, "orderId"));
+    // Its own action: here the cashier, not the card provider, states that the card was not charged.
+    if (payment) auditAs(res, {
+      action: "CANCEL_UNCONFIRMED_CARD_PAYMENT", resourceType: "payment", resourceId: payment.id,
+      summary: { orderId: payment.orderId, amountMinor: payment.amountMinor, currency: payment.currency },
+    });
+    res.json({ data: { payment } });
   }));
 
   router.get("/orders/:orderId/receipt", ...(guards.receiptRead ?? []), asyncRoute(async (req, res) => {
