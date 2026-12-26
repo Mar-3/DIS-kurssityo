@@ -138,7 +138,7 @@ function isReplyTimeout(error: unknown): boolean {
 
 // statement_timeout and lock_timeout
 const timeoutErrorCodes = new Set(["57014", "55P03"]);
-const connectionErrorCodes = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH", "57P01", "57P03", "08000", "08001", "08003", "08006"]);
+const connectionErrorCodes = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH", "53300", "57P01", "57P02", "57P03", "08000", "08001", "08003", "08006"]);
 
 function translateConnectionError(error: unknown): never {
   const code = pgErrorCode(error);
