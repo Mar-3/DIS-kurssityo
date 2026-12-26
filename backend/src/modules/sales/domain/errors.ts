@@ -12,6 +12,7 @@ export type SalesErrorCode =
   | "TOTAL_OVERFLOW"
   | "EMPTY_CART"
   | "PRICE_CHANGED"
+  | "INSUFFICIENT_STOCK"
   | "ORDER_NOT_FOUND"
   | "ORDER_NOT_PAYABLE"
   | "IDEMPOTENCY_CONFLICT"
@@ -115,6 +116,13 @@ export class EmptyCartError extends SalesError {
 export class PriceChangedError extends SalesError {
   constructor(changes: Array<{ ean: string; previousMinor: number; currentMinor: number }>) {
     super("PRICE_CHANGED", "One or more product prices changed. Review the cart before checkout.", { changes });
+  }
+}
+
+export class InsufficientStockError extends SalesError {
+  constructor(shortages: Array<{ productName: string; available: number }>) {
+    const list = shortages.map(({ productName, available }) => `${productName} (${available} available)`).join(", ");
+    super("INSUFFICIENT_STOCK", `Not enough stock for: ${list}.`, { shortages });
   }
 }
 

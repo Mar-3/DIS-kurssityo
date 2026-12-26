@@ -33,7 +33,7 @@ import { ensureDemoTransactions } from "./modules/inventory/demo-transactions.js
 import { sampleProducts } from "./modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryOutboxRepository, MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
 import type { Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
-import type { InventorySalesPort } from "./modules/sales/application/ports.js";
+import type { InventorySalesPort, StockAvailabilityPort } from "./modules/sales/application/ports.js";
 import type { WarehouseReceiptSummary } from "./modules/inventory/domain/models.js";
 
 const config = loadConfig();
@@ -133,6 +133,13 @@ const salesOutbox = salesDatabase ? new PostgresOutboxRepository(salesDatabase) 
 const inventorySalesPort: InventorySalesPort = {
   publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined),
 };
+// Checkout reads stock through this port, never from the Inventory database directly.
+const stockAvailability: StockAvailabilityPort = {
+  async availableQuantities(productIds) {
+    const products = await Promise.all(productIds.map((id) => inventoryRepository.findProductById(id)));
+    return new Map(products.flatMap((product) => (product ? [[product.id, product.stockQuantity] as const] : [])));
+  },
+};
 const sampleInventoryProducts = createDemoProducts(new Date().toISOString());
 if (!inventoryDatabase) {
   await Promise.all(sampleInventoryProducts.map((product) => inventoryRepository.createProduct(product)));
@@ -208,6 +215,7 @@ const app = createApp({
       } : {}),
       outboxRepository: salesOutbox,
       inventorySalesPort,
+      stockAvailability,
     }),
   },
 });

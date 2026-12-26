@@ -10,6 +10,7 @@ import { createSalesModule } from "../src/modules/sales/composition.js";
 import {
   CartExpiredError,
   CartNotEditableError,
+  InsufficientStockError,
   OrderNotFoundError,
   OrderNotPayableError,
   PaymentAlreadyFinalError,
@@ -384,4 +385,19 @@ test("the outbox dispatcher keeps retrying a sale until Inventory accepts it", a
   time += 3_600_000;
   assert.equal((await dispatcher.dispatchBatch()).delivered, 0, "a delivered sale is not sent again");
   assert.deepEqual(applied, [`sale-completed-${order.id}`]);
+});
+
+test("checkout refuses more than the stock and keeps the cart open, but continues when Inventory is down", async () => {
+  let up = true;
+  const sales = createSalesModule({ stockAvailability: { async availableQuantities() {
+    if (!up) throw new Error("Inventory database unavailable");
+    return new Map([["product-1", 1]]);
+  } } });
+  const cart = await sales.carts.create();
+  await sales.carts.addItem(cart.id, COFFEE, 2);
+  const request = { cartId: cart.id, customerId: "c", employeeId: "4", idempotencyKey: "o" };
+  await assert.rejects(sales.checkout.checkout(request), InsufficientStockError);
+  assert.equal((await sales.carts.get(cart.id)).status, "open");
+  up = false;
+  assert.equal((await sales.checkout.checkout(request)).status, "pending_payment");
 });

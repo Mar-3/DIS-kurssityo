@@ -3,13 +3,14 @@ import {
   CartExpiredError,
   CartNotEditableError,
   EmptyCartError,
+  InsufficientStockError,
   IdempotencyConflictError,
   ProductInactiveError,
   PriceChangedError,
 } from "../domain/errors.js";
 import { calculateCartTotal, calculateLineTotal } from "../domain/money.js";
 import type { CustomerOrder, Id, OrderItem } from "../domain/models.js";
-import type { CartRepository, Clock, IdGenerator, OrderRepository } from "./ports.js";
+import type { CartRepository, Clock, IdGenerator, OrderRepository, StockAvailabilityPort } from "./ports.js";
 import { ProductLookupService } from "./product-lookup.service.js";
 
 export interface CheckoutRequest {
@@ -26,6 +27,7 @@ export class CheckoutService {
     private readonly products: ProductLookupService,
     private readonly ids: IdGenerator,
     private readonly clock: Clock,
+    private readonly stock?: StockAvailabilityPort,
   ) {}
 
   async checkout(input: CheckoutRequest): Promise<CustomerOrder> {
@@ -54,7 +56,6 @@ export class CheckoutService {
     if (cart.status !== "open") throw new CartNotEditableError(input.cartId);
     if (cart.items.length === 0 || !cart.currency) throw new EmptyCartError(input.cartId);
 
-    // TODO: Add an Inventory availability/reservation port before payment; the replicated Sales catalog intentionally has no stock quantities.
     const refreshed = [];
     const changes: Array<{ ean: string; previousMinor: number; currentMinor: number }> = [];
     for (const item of cart.items) {
@@ -69,6 +70,9 @@ export class CheckoutService {
       refreshed.push({ item, current });
     }
     if (changes.length > 0) throw new PriceChangedError(changes);
+    await this.requireStock(refreshed.map(({ item, current }) => ({
+      productId: current.productId, productName: current.name, quantity: item.quantity,
+    })));
 
     const orderId = this.ids.nextId();
     const items: OrderItem[] = refreshed.map(({ item, current }) => ({
@@ -107,6 +111,16 @@ export class CheckoutService {
     await this.orders.create(order);
     await this.carts.save({ ...cart, status: "checked_out", updatedAt: now });
     return cloneOrder(order);
+  }
+
+  /** Checks stock without reserving it. If Inventory is unreachable the sale continues, as the design requires. */
+  private async requireStock(lines: ReadonlyArray<{ productId: Id; productName: string; quantity: number }>): Promise<void> {
+    const available = await this.stock?.availableQuantities(lines.map((line) => line.productId)).catch(() => undefined);
+    if (!available) return;
+    const shortages = lines
+      .map((line) => ({ ...line, available: available.get(line.productId) ?? 0 }))
+      .filter((line) => line.available < line.quantity);
+    if (shortages.length > 0) throw new InsufficientStockError(shortages);
   }
 
   async get(orderId: Id): Promise<CustomerOrder | null> {

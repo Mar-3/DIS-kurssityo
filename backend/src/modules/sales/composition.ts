@@ -10,6 +10,7 @@ import type {
   ProductCatalogRepository,
   ReceiptRepository,
   SaleTransaction,
+  StockAvailabilityPort,
 } from "./application/ports.js";
 import { CartService } from "./application/cart.service.js";
 import { CheckoutService } from "./application/checkout.service.js";
@@ -42,6 +43,7 @@ export interface SalesModuleOptions {
   inventorySalesPort?: InventorySalesPort;
   /** Must cover the same storage as the repositories above; defaults to an in-process lock. */
   saleTransaction?: SaleTransaction;
+  stockAvailability?: StockAvailabilityPort;
 }
 
 export function createSalesModule(options: SalesModuleOptions = {}) {
@@ -56,7 +58,7 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const cardPaymentProvider = options.cardPaymentProvider ?? new MemoryCardPaymentProvider();
   const productLookup = new ProductLookupService(productCatalog);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
-  const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock);
+  const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock, options.stockAvailability);
   const saleTransaction = options.saleTransaction ?? new MemorySaleTransaction({
     orders: orderRepository, payments: paymentRepository, receipts: receiptRepository, outbox: outboxRepository,
   });

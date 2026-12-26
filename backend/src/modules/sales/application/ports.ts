@@ -81,6 +81,11 @@ export interface InventorySalesPort {
   publish(event: SaleCompletedEvent): Promise<void>;
 }
 
+/** Current Inventory stock per product ID. Rejects when Inventory cannot answer. */
+export interface StockAvailabilityPort {
+  availableQuantities(productIds: readonly Id[]): Promise<ReadonlyMap<Id, number>>;
+}
+
 export interface IdGenerator {
   nextId(): Id;
 }
