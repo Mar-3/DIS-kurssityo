@@ -233,6 +233,9 @@ test("a completed sale ends its reservation for good, and expired reservations s
   assert.equal((await db.query("SELECT 1 FROM app.stockreservation")).rowCount, 0);
   assert.deepEqual(await hold("abandoned", 2, start), []);
   assert.deepEqual(await hold("next", 2, start), [{ productId: coffee.id, available: 0 }]);
+  assert.equal(await repository.heldQuantity(coffee.id, start), 2);
+  assert.equal(await repository.heldQuantity(coffee.id, "2026-01-02T03:01:00.000Z"), 0);
+  assert.equal(await repository.heldQuantity("not-a-number", start), 0);
   assert.deepEqual(await hold("next", 2, "2026-01-02T03:01:00.000Z"), []);
 });
 

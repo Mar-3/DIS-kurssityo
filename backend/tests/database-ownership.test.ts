@@ -14,12 +14,12 @@ test('fresh database initialization allocates only module-owned tables', () => {
   const inventory = read('postgres/init/inventory/01-schema.sql');
   const sales = read('postgres/init/sales/01-schema.sql');
 
-  assert.deepEqual(ownedTables(employees), ['role', 'employee', 'useraccount', 'rolepermissionlink', 'auditrecord']);
+  assert.deepEqual(ownedTables(employees), ['role', 'employee', 'useraccount', 'rolepermissionlink', 'auditrecord', 'session']);
   assert.deepEqual(ownedTables(inventory), [
     'product', 'location', 'productlocation', 'supplier', 'productsupplier', 'supplyorder', 'supplyorderproduct', 'deliveryreceipt',
     'deliveryreceiptitem', 'stockmovement', 'processedsaleevent', 'stockreservation', 'catalogoutbox',
   ]);
-  assert.deepEqual(ownedTables(sales), ['customer', 'customerorder', 'orderitem', 'payment', 'receipt', 'salesoutbox', 'product']);
+  assert.deepEqual(ownedTables(sales), ['customer', 'customerorder', 'cart', 'orderitem', 'payment', 'receipt', 'salesoutbox', 'product']);
 
   assert.deepEqual(references(employees).sort(), ['employee', 'employee', 'role', 'role'].sort());
   assert.deepEqual(references(inventory).sort(), [

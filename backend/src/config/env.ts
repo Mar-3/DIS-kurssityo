@@ -73,7 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (environment === "production" && (!suppliedSecret || suppliedSecret.length < 32)) {
     throw new ConfigurationError("SESSION_SECRET must contain at least 32 characters in production.");
   }
-  const secret = suppliedSecret ?? (environment === "test" ? "test-only-session-secret-not-for-production" : randomBytes(32).toString("base64url"));
+  const secret = suppliedSecret || (environment === "test" ? "test-only-session-secret-not-for-production" : randomBytes(32).toString("base64url"));
 
   const employees = databaseConfig("EMPLOYEES", env);
   const inventory = databaseConfig("INVENTORY", env);

@@ -9,6 +9,7 @@ import type {
   SaleRepositories,
   SaleTransaction,
 } from "../../application/ports.js";
+import { KeyedLock } from "../keyed-lock.js";
 import type { CartItem, CustomerOrder, Id, Payment, Product, Receipt, SaleCompletedEvent, ShoppingCart } from "../../domain/models.js";
 
 export class MemoryProductCatalogRepository implements ProductCatalogRepository {
@@ -33,22 +34,6 @@ export class MemoryProductCatalogRepository implements ProductCatalogRepository 
 
   async list(): Promise<Product[]> {
     return [...this.products.values()].map((product) => ({ ...product })).sort((left, right) => left.name.localeCompare(right.name));
-  }
-}
-
-/** Runs work for the same key one at a time, in arrival order. */
-class KeyedLock {
-  private readonly tails = new Map<string, Promise<unknown>>();
-
-  async run<T>(key: string, work: () => Promise<T>): Promise<T> {
-    const result = (this.tails.get(key) ?? Promise.resolve()).then(work);
-    const tail = result.catch(() => undefined);
-    this.tails.set(key, tail);
-    try {
-      return await result;
-    } finally {
-      if (this.tails.get(key) === tail) this.tails.delete(key);
-    }
   }
 }
 
@@ -77,6 +62,9 @@ export class MemoryCartRepository implements CartRepository {
 export class MemoryOrderRepository implements OrderRepository {
   private readonly orders = new Map<Id, CustomerOrder>();
 
+  /** Without payments, no order counts as awaiting a card payment. */
+  constructor(private readonly payments?: Pick<PaymentRepository, "findByOrderId">) {}
+
   async create(order: CustomerOrder): Promise<void> {
     this.orders.set(order.id, cloneOrder(order));
   }
@@ -97,6 +85,20 @@ export class MemoryOrderRepository implements OrderRepository {
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
       .slice(0, limit)
       .map((order) => order.id);
+  }
+
+  async findAwaitingCard(productIds: readonly Id[], limit: number) {
+    const awaiting: Array<{ orderId: Id; items: Array<{ productId: Id; quantity: number }> }> = [];
+    const candidates = [...this.orders.values()]
+      .filter((order) => order.status === "pending_payment" && order.items.some((item) => productIds.includes(item.productId)))
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    for (const order of candidates) {
+      if (awaiting.length === limit) break;
+      const payments = (await this.payments?.findByOrderId(order.id)) ?? [];
+      if (!payments.some(({ status }) => status === "pending" || status === "processing")) continue;
+      awaiting.push({ orderId: order.id, items: order.items.map(({ productId, quantity }) => ({ productId, quantity })) });
+    }
+    return awaiting;
   }
 
   async save(order: CustomerOrder): Promise<void> {
