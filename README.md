@@ -72,7 +72,12 @@ npm install
 npm run dev:demo
 ```
 
-For this mode, set `EMPLOYEES_DATABASE_URL`, `INVENTORY_DATABASE_URL`, and `SALES_DATABASE_URL` in `backend/.env`, then run `docker compose -f postgres/docker-compose.yml run --rm sales-catalog-replication-setup` once after the databases are healthy.
+For this mode, set `EMPLOYEES_DATABASE_URL`, `INVENTORY_DATABASE_URL`, and `SALES_DATABASE_URL` in `backend/.env`, using the application logins below. After the databases are healthy, run these once:
+
+```bash
+docker compose -f postgres/docker-compose.yml run --rm application-roles-setup
+docker compose -f postgres/docker-compose.yml run --rm sales-catalog-replication-setup
+```
 
 ```bash
 cd frontend
@@ -91,13 +96,13 @@ Open <http://localhost:5173>. Vite proxies `/api` to `http://127.0.0.1:3001`. Th
 - Employees, Inventory, and Sales use their separate PostgreSQL databases when started with Compose. Employee accounts, audit records, products, orders, payments, and receipts persist across API restarts. Login sessions and open checkout carts remain in memory and reset when the API restarts.
 - Compose starts a primary and read-only standby for each module:
 
-| Module | Primary port | Standby port | Local credentials |
-|---|---:|---:|---|
-| Employees | 5432 | 5435 | `un1` / `pw1` / `db1` |
-| Inventory | 5433 | 5436 | `un2` / `pw2` / `db2` |
-| Sales | 5434 | 5437 | `un3` / `pw3` / `db3` |
+| Module | Primary port | Standby port | Superuser (administration) | API login |
+|---|---:|---:|---|---|
+| Employees | 5432 | 5435 | `un1` / `pw1` / `db1` | `employees_application` / `dev_employees_app_only` |
+| Inventory | 5433 | 5436 | `un2` / `pw2` / `db2` | `inventory_application` / `dev_inventory_app_only` |
+| Sales | 5434 | 5437 | `un3` / `pw3` / `db3` | `sales_application` / `dev_sales_app_only` |
 
-The credentials are for local development. Sales reads its product catalog from the logical replica populated during Compose startup. See [postgres/replication/README.md](postgres/replication/README.md) for replication details.
+The credentials are for local development. The API logins can only do what [postgres/roles](postgres/roles) grants; for example, the Sales login cannot write to the replicated catalog. Sales reads its product catalog from the logical replica populated during Compose startup. See [postgres/replication/README.md](postgres/replication/README.md) for replication details.
 
 ## API and development commands
 

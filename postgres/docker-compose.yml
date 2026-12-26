@@ -38,9 +38,10 @@ services:
       HOST: 0.0.0.0
       PORT: 3001
       EMPLOYEES_DEMO_MODE: "true"
-      EMPLOYEES_DATABASE_URL: postgresql://${EMPLOYEES_DB_USER:-un1}:${EMPLOYEES_DB_PASSWORD:-pw1}@employees:5432/${EMPLOYEES_DB_NAME:-db1}
-      INVENTORY_DATABASE_URL: postgresql://${INVENTORY_DB_USER:-un2}:${INVENTORY_DB_PASSWORD:-pw2}@inventory:5432/${INVENTORY_DB_NAME:-db2}
-      SALES_DATABASE_URL: postgresql://${SALES_DB_USER:-un3}:${SALES_DB_PASSWORD:-pw3}@sales:5432/${SALES_DB_NAME:-db3}
+      # Logins limited to what the API needs (postgres/roles), not the databases' superusers.
+      EMPLOYEES_DATABASE_URL: postgresql://employees_application:${EMPLOYEES_APP_PASSWORD:-dev_employees_app_only}@employees:5432/${EMPLOYEES_DB_NAME:-db1}
+      INVENTORY_DATABASE_URL: postgresql://inventory_application:${INVENTORY_APP_PASSWORD:-dev_inventory_app_only}@inventory:5432/${INVENTORY_DB_NAME:-db2}
+      SALES_DATABASE_URL: postgresql://sales_application:${SALES_APP_PASSWORD:-dev_sales_app_only}@sales:5432/${SALES_DB_NAME:-db3}
     depends_on:
       employees:
         condition: service_healthy
@@ -48,6 +49,8 @@ services:
         condition: service_healthy
       sales:
         condition: service_healthy
+      application-roles-setup:
+        condition: service_completed_successfully
       sales-catalog-replication-setup:
         condition: service_completed_successfully
     ports:
@@ -179,6 +182,34 @@ services:
     volumes:
       - db3_standby_data:/var/lib/postgresql
       - ./replication:/replication:ro
+
+  application-roles-setup:
+    container_name: application-roles-setup
+    image: *postgres-image
+    depends_on:
+      employees:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
+      sales:
+        condition: service_healthy
+    environment:
+      EMPLOYEES_DB_USER: ${EMPLOYEES_DB_USER:-un1}
+      EMPLOYEES_DB_PASSWORD: ${EMPLOYEES_DB_PASSWORD:-pw1}
+      EMPLOYEES_DB_NAME: ${EMPLOYEES_DB_NAME:-db1}
+      EMPLOYEES_APP_PASSWORD: ${EMPLOYEES_APP_PASSWORD:-dev_employees_app_only}
+      INVENTORY_DB_USER: ${INVENTORY_DB_USER:-un2}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:-pw2}
+      INVENTORY_DB_NAME: ${INVENTORY_DB_NAME:-db2}
+      INVENTORY_APP_PASSWORD: ${INVENTORY_APP_PASSWORD:-dev_inventory_app_only}
+      SALES_DB_USER: ${SALES_DB_USER:-un3}
+      SALES_DB_PASSWORD: ${SALES_DB_PASSWORD:-pw3}
+      SALES_DB_NAME: ${SALES_DB_NAME:-db3}
+      SALES_APP_PASSWORD: ${SALES_APP_PASSWORD:-dev_sales_app_only}
+    volumes:
+      - ./roles:/roles:ro
+    entrypoint: ["/bin/sh", "/roles/setup.sh"]
+    command: []
 
   sales-catalog-replication-setup:
     container_name: sales-catalog-replication-setup

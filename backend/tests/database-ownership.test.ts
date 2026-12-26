@@ -67,3 +67,16 @@ test('each primary has a streaming standby; Inventory and Sales are synchronous'
   assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: "FIRST 1 \(sales_standby\)"/);
   assert.match(compose, /SYNCHRONOUS_STANDBY_NAMES: ""/);
 });
+
+test('the API connects with limited logins, and Sales cannot write the replicated catalog', () => {
+  const compose = read('postgres/docker-compose.yml');
+  for (const module of ['employees', 'inventory', 'sales']) {
+    assert.ok(compose.includes(`${module.toUpperCase()}_DATABASE_URL: postgresql://${module}_application:`));
+    const role = read(`postgres/roles/${module}.sql`);
+    assert.doesNotMatch(role, /GRANT[^;]*\b(?:ALL|TRUNCATE)\b/);
+    // Every owned table is granted explicitly; a new table without privileges would break the API.
+    for (const table of ownedTables(read(`postgres/init/${module}/01-schema.sql`))) assert.match(role, new RegExp(`app\\.${table}\\b`));
+  }
+  assert.match(read('postgres/roles/login-role.sql'), /NOSUPERUSER/);
+  assert.doesNotMatch(read('postgres/roles/sales.sql'), /GRANT[^;]*(?:INSERT|UPDATE|DELETE)[^;]*app\.product\b/);
+});

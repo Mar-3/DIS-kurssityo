@@ -103,6 +103,7 @@ CREATE TABLE app.product (
     updatedat TIMESTAMPTZ NOT NULL
 );
 
+-- postgres/roles/sales.sql later turns this into the API's login and sets its final privileges.
 CREATE ROLE sales_application NOLOGIN;
 GRANT USAGE ON SCHEMA app TO sales_application;
 GRANT SELECT, INSERT, UPDATE, DELETE ON app.customer, app.customerorder, app.orderitem, app.payment, app.receipt, app.salesoutbox TO sales_application;

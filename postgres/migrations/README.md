@@ -35,6 +35,16 @@ psql $env:EMPLOYEES_DATABASE_URL -X -v ON_ERROR_STOP=1 `
 
 Each database has a separate migration directory. `V20261217_01` is additive. `V20261226_01` creates the Sales adapter schema on a fresh install and replaces only empty legacy Sales transaction tables; it aborts when order, payment, receipt, or outbox rows exist. `V20261217_02` removes cross-module FK constraints in Sales while retaining their ID columns, then drops only empty non-owned legacy tables. It contains no `DELETE`, `TRUNCATE`, or `CASCADE`. Legacy data conflicts or non-empty copies block it.
 
+## Application logins
+
+The API connects as `employees_application`, `inventory_application`, and `sales_application`, not as a superuser. Compose creates them on every start through `application-roles-setup`, which runs `postgres/roles/setup.sh`, so existing volumes get them too. For a database outside Compose, run the matching file as a superuser after the migrations:
+
+```sh
+APPLICATION_ROLE_PASSWORD='...' psql "$SALES_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f postgres/roles/sales.sql
+```
+
+A migration that adds a table must also add its privileges to `postgres/roles/<module>.sql`.
+
 ## Fresh installs
 
 Fresh installs use `postgres/init/{employees,inventory,sales}` only. Existing volumes do not rerun entrypoint initialization. Compose keeps the old named-volume keys and container names, pins PostgreSQL 19 (the major version of the existing local volumes), maps the databases to module service names, and uses the original host ports 5432–5434 by default. Each primary also has a streaming-replication hot standby on host ports 5435–5437; see [`../replication/README.md`](../replication/README.md). Override the `*_HOST_PORT` settings if these ports are occupied. Inspect the major version and backup before attaching any older volume; PostgreSQL data directories cannot be safely downgraded by changing the image tag.
