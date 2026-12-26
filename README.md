@@ -21,10 +21,10 @@ All demo accounts use the password `pass123`.
 | Username | Role | Main access |
 |---|---|---|
 | `admin1` | Database Administrator | All pages |
-| `manager1` | Sales Manager | Checkout, Sales receipts, Employees |
+| `manager1` | Sales Manager | Checkout, Sales receipts, Products & stock (products and prices), Locations, Suppliers (read-only), Employees |
 | `warehouse1` | Warehouse employee | Inventory pages |
 | `cashier1` | Cashier | Checkout, Sales receipts |
-| `support1` | Customer Support | Sales receipts and order lookup, Products & stock, Locations (all read-only) |
+| `support1` | Customer Support | Sales receipts and order lookup, Products & stock, Locations, Suppliers (all read-only) |
 
 ### Try the main flows
 

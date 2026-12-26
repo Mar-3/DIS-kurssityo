@@ -21,6 +21,8 @@ The Sales payment transaction and outbox have opt-in tests in `postgres/sales-po
 
 `postgres/session-store.test.ts` needs `EMPLOYEES_TEST_DATABASE_URL`, a disposable database initialized with `postgres/init/employees/01-schema.sql`, and empties `app.session`. `postgres/cart-repository.test.ts` uses `SALES_TEST_DATABASE_URL` and empties the cart and order tables. It checks that carts survive a restart and that two API instances cannot change one cart at the same time.
 
+`postgres/employees-postgres.test.ts` covers account changes, including administrators removing each other at the same time. It runs when `EMPLOYEES_TEST_DATABASE_URL` points at a disposable database initialized with `postgres/init/employees/01-schema.sql`. **It empties the employee, account and audit tables before each test.**
+
 `postgres/database-timeouts.test.ts` checks the adapter's deadlines, including a commit that waits for a missing synchronous standby. It uses `SALES_TEST_DATABASE_URL`, needs a superuser, and changes `synchronous_standby_names` on that server while it runs, so use a throwaway server.
 
 Database ownership boundary checks live in `database-ownership.test.ts`. They inspect the module initialization SQL, Compose mounts, and gated migration scripts without requiring PostgreSQL. They do not replace live schema, data, sequence, or replication verification.
@@ -29,7 +31,7 @@ Employee/shared-auth and cross-module HTTP flows live in `employees-module.test.
 
 Business rule tests:
 
-- `access-control.test.ts`: which permissions each role gets, that locked accounts and former employees get none, password hashing, login failures and their audit entries, the limit of 10 failed sign-ins per username in 15 minutes, who may create employees and read the audit log, and validation of new employees.
+- `access-control.test.ts`: which permissions each role gets, that locked accounts and former employees get none, password hashing, login failures and their audit entries, the limit of 10 failed sign-ins per username in 15 minutes, who may create employees and read the audit log, validation of new employees, and who may change roles and disable accounts.
 - `sale-flow-rules.test.ts`: cart locking and expiry, checkout refusing inactive or repriced products, per-employee idempotency, one payment per order, declined and approved cards, and the Sales module wired to the real Inventory consumer (stock deducted once per sale, retries safe, reorder list updated, short sales refused without partial deductions).
 - `stock-rules.test.ts`: how Inventory applies a completed sale: all-or-nothing, duplicate lines summed, malformed events rejected, retry after restocking, and the stock movement audit trail.
 

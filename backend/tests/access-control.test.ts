@@ -81,22 +81,24 @@ test("each role gets exactly the permissions of its job", async () => {
   assert(!cashier.has(employeePermissions.employeeRead));
 });
 
-// Part 1 design, Table 2 (access rights per role). These rows are not implemented yet.
+// Part 1 design, Table 2 (access rights per role).
 
-test("a sales manager can read and change product data and read supplier data (design Table 2)", { todo: "Known gap: sales managers currently get no Inventory permissions." }, async () => {
+test("a sales manager can read and change product data and read supplier data (design Table 2)", async () => {
   const repository = new InMemoryEmployeeRepository(seed);
   const manager = new Set((await resolveEmployeeAuthorization("employee-2", repository))?.permissions);
   assert(manager.has(inventoryPermissions.productsRead));
   assert(manager.has(inventoryPermissions.productsManage));
   assert(manager.has(inventoryPermissions.pricesManage));
+  assert(manager.has(inventoryPermissions.suppliersRead));
   assert(!manager.has(inventoryPermissions.suppliersManage), "supplier data is read-only for managers");
+  for (const permission of [inventoryPermissions.stockAdjust, inventoryPermissions.ordersManage, inventoryPermissions.receivingProcess]) assert(!manager.has(permission));
 });
 
-test("customer support can read orders, receipts and products, but change nothing", async () => {
+test("customer support can read orders, receipts, products and suppliers, but change nothing", async () => {
   const repository = new InMemoryEmployeeRepository(seed);
   const support = new Set((await resolveEmployeeAuthorization("employee-5", repository))?.permissions);
   assert.deepEqual([...support].sort(), [
-    salesPermissions.productRead, salesPermissions.orderRead, salesPermissions.receiptRead, inventoryPermissions.productsRead,
+    salesPermissions.productRead, salesPermissions.orderRead, salesPermissions.receiptRead, inventoryPermissions.productsRead, inventoryPermissions.suppliersRead,
   ].sort());
 });
 
@@ -328,5 +330,77 @@ test("a sales manager cannot create an administrator account", async () => {
       firstName: "Sneaky", lastName: "Admin", email: "sneaky@example.test", username: "sneaky", password: "long-enough", role: "Database Administrator",
     }, await cookieFor("employee-2"));
     assert.equal(response.status, 403);
+  });
+});
+
+// ---------------------------------------------------------------- account changes
+
+const patchJson = (baseUrl: string, employeeId: number | string, body: unknown, cookie?: string) => fetch(`${baseUrl}/api/employees/employees/${employeeId}`, {
+  method: "PATCH", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body),
+});
+
+test("a disabled account loses access on its next request, and can be enabled again", async () => {
+  await withEmployeesApp(async ({ baseUrl, cookieFor, repository }) => {
+    const manager = await cookieFor("employee-2");
+    const cashier = await cookieFor("employee-4");
+    const session = async (cookie: string) => (await fetch(`${baseUrl}/api/employees/session`, { headers: { Cookie: cookie } })).status;
+    assert.equal(await session(cashier), 200);
+
+    const disabled = await patchJson(baseUrl, 4, { active: false }, manager);
+    assert.equal(disabled.status, 200);
+    assert.equal(((await disabled.json()) as { data: { employee: { is_active: boolean } } }).data.employee.is_active, false);
+    assert.equal(await session(cashier), 401);
+    assert.equal((await postJson(`${baseUrl}/api/employees/login`, { username: "cashier1", password: "pass123" })).status, 401);
+    assert.equal((await patchJson(baseUrl, 4, { active: false }, manager)).status, 200, "repeating it changes nothing");
+
+    assert.equal((await patchJson(baseUrl, 4, { active: true }, manager)).status, 200);
+    assert.equal(await session(cashier), 401, "the old session stays ended");
+    assert.equal((await postJson(`${baseUrl}/api/employees/login`, { username: "cashier1", password: "pass123" })).status, 200);
+
+    const changes = (await repository.listRecent(20)).filter((entry) => entry.resourceId === "4");
+    assert.deepEqual(changes.map((entry) => [entry.action, entry.username]), [["ENABLE_ACCOUNT", "manager1"], ["DISABLE_ACCOUNT", "manager1"]]);
+  });
+});
+
+test("a role change applies to the open session and is audited", async () => {
+  await withEmployeesApp(async ({ baseUrl, cookieFor, repository }) => {
+    const cashier = await cookieFor("employee-4");
+    const list = async () => (await fetch(`${baseUrl}/api/employees/employees`, { headers: { Cookie: cashier } })).status;
+    assert.equal(await list(), 403);
+    assert.equal((await patchJson(baseUrl, 4, { role: "Sales Manager" }, await cookieFor("employee-1"))).status, 200);
+    assert.equal(await list(), 200);
+    const [entry] = await repository.listRecent(1);
+    assert.deepEqual([entry?.action, entry?.username, entry?.resourceId], ["CHANGE_EMPLOYEE_ROLE", "admin1", "4"]);
+  });
+});
+
+test("only administrators change administrators or grant that role, and nobody changes their own access", async () => {
+  await withEmployeesApp(async ({ baseUrl, cookieFor, repository }) => {
+    const admin = await cookieFor("employee-1");
+    const manager = await cookieFor("employee-2");
+    const refusals: Array<[string | undefined, number | string, unknown, number]> = [
+      [undefined, 4, { active: false }, 401],
+      [await cookieFor("employee-4"), 3, { active: false }, 403],
+      [manager, 1, { active: false }, 403],
+      [manager, 1, { role: "Cashier" }, 403],
+      [manager, 4, { role: "Database Administrator" }, 403],
+      [manager, 4, { role: "database_administrator", active: false }, 403],
+      [manager, 2, { role: "Database Administrator" }, 409],
+      [manager, 2, { active: false }, 409],
+      [admin, 1, { role: "Cashier" }, 409],
+      [admin, 1, { active: false }, 409],
+      [admin, 7, { active: true }, 409],
+      [admin, 999, { active: false }, 404],
+      [admin, "x", { active: false }, 404],
+      [admin, 4, {}, 422],
+      [admin, 4, { role: "CEO" }, 422],
+      [admin, 4, { role: "toString" }, 422],
+      [admin, 4, { active: "false" }, 422],
+    ];
+    const before = await repository.listEmployees();
+    for (const [cookie, id, body, status] of refusals) assert.equal((await patchJson(baseUrl, id, body, cookie)).status, status, `${id} ${JSON.stringify(body)}`);
+    assert.deepEqual(await repository.listEmployees(), before);
+    assert.equal((await patchJson(baseUrl, 4, { role: "Database Administrator" }, admin)).status, 200);
+    assert.equal((await patchJson(baseUrl, 4, { active: false }, admin)).status, 200, "another administrator remains");
   });
 });

@@ -7,6 +7,7 @@ export const inventoryPermissions = {
   stockRead: definePermission("inventory.stock.read"),
   stockAdjust: definePermission("inventory.stock.adjust"),
   reorderRead: definePermission("inventory.reorder.read"),
+  suppliersRead: definePermission("inventory.suppliers.read"),
   suppliersManage: definePermission("inventory.suppliers.manage"),
   ordersManage: definePermission("inventory.orders.manage"),
   receivingProcess: definePermission("inventory.receiving.process"),

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { pgConstraint, pgErrorCode, type PostgresDatabase } from "../../../../shared/database/postgres.js";
+import { clientExecutor, pgConstraint, pgErrorCode, type SqlExecutor } from "../../../../shared/database/postgres.js";
 import { EmployeeConflictError } from "../../application/ports.js";
 import type {
+  AccountChange,
+  AccountChangeReview,
   AuditLogEntry,
   CreatedEmployee,
   EmployeeAuditEvent,
@@ -27,7 +29,7 @@ const EMPLOYEE_SELECT = `
 
 /** Employee and account records are committed together in the Employees database. */
 export class PostgresEmployeeRepository implements EmployeeRepository, EmployeeAuditRepository {
-  constructor(private readonly db: PostgresDatabase) {}
+  constructor(private readonly db: SqlExecutor) {}
 
   async findLoginByUsername(username: string): Promise<EmployeeLoginRecord | null> {
     const result = await this.db.query(`${EMPLOYEE_SELECT} WHERE lower(u.username) = lower($1)`, [username]);
@@ -52,16 +54,40 @@ export class PostgresEmployeeRepository implements EmployeeRepository, EmployeeA
 
   async listEmployees(): Promise<readonly EmployeeSummary[]> {
     const result = await this.db.query(`${EMPLOYEE_SELECT} ORDER BY e.id`);
-    return result.rows.map((row: Row) => ({
-      employeeId: Number(row.employeeid),
-      userId: `employee-${String(row.employeeid)}`,
-      username: String(row.username),
-      email: String(row.email),
-      role: row.role as EmployeeRole,
-      firstName: String(row.firstname),
-      lastName: String(row.lastname),
-      isActive: Boolean(row.employeeactive),
-    }));
+    return result.rows.map(mapSummary);
+  }
+
+  async updateAccount(employeeId: number, change: AccountChange, review: AccountChangeReview): Promise<EmployeeSummary | null> {
+    return this.db.transaction(async (client) => {
+      // One account change at a time, until commit; see EmployeeRepository.updateAccount.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('app.useraccount changes'))");
+      const repository = new PostgresEmployeeRepository(clientExecutor(client));
+      const target = await repository.findAuthorizationByUserId(`employee-${employeeId}`);
+      if (!target) return null;
+      const others = await client.query(
+        `SELECT count(*) AS n FROM app.employee e
+         JOIN app.role r ON r.id = e.roleid
+         JOIN app.useraccount u ON u.employeeid = e.id
+         WHERE r.name = 'database_administrator' AND e.status = 'active' AND u.status = 'active' AND e.id <> $1`,
+        [employeeId],
+      );
+      const events = review(target, Number(others.rows[0]?.n));
+      if (events.length > 0) {
+        if (change.role !== undefined) {
+          const updated = await client.query(
+            "UPDATE app.employee SET roleid = r.id, updatedat = now() FROM app.role r WHERE r.name = $2 AND app.employee.id = $1",
+            [employeeId, change.role],
+          );
+          if (!updated.rowCount) throw new Error(`Employee role '${change.role}' is not configured.`);
+        }
+        if (change.active !== undefined) {
+          await client.query("UPDATE app.useraccount SET status = $2, updatedat = now() WHERE employeeid = $1", [employeeId, change.active ? "active" : "disabled"]);
+        }
+        for (const event of events) await repository.record(event);
+      }
+      const result = await client.query(`${EMPLOYEE_SELECT} WHERE e.id = $1`, [employeeId]);
+      return mapSummary(result.rows[0]!);
+    });
   }
 
   async createEmployee(input: NewEmployeeRecord): Promise<CreatedEmployee> {
@@ -168,6 +194,19 @@ function parseUserId(userId: string): number | null {
   if (!match?.[1]) return null;
   const value = Number(match[1]);
   return Number.isSafeInteger(value) ? value : null;
+}
+
+function mapSummary(row: Row): EmployeeSummary {
+  return {
+    employeeId: Number(row.employeeid),
+    userId: `employee-${String(row.employeeid)}`,
+    username: String(row.username),
+    email: String(row.email),
+    role: row.role as EmployeeRole,
+    firstName: String(row.firstname),
+    lastName: String(row.lastname),
+    isActive: Boolean(row.accountactive) && Boolean(row.employeeactive),
+  };
 }
 
 function mapLogin(row: Row): EmployeeLoginRecord {
