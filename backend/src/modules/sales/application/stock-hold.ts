@@ -1,6 +1,6 @@
 import { InsufficientStockError } from "../domain/errors.js";
 import type { Id } from "../domain/models.js";
-import type { OutboxRepository, StockReservationPort } from "./ports.js";
+import type { OrderRepository, OutboxRepository, StockReservationPort } from "./ports.js";
 
 export interface StockHoldLine {
   readonly productId: Id;
@@ -13,6 +13,7 @@ export class StockHold {
   constructor(
     private readonly reservations?: StockReservationPort,
     private readonly outbox?: Pick<OutboxRepository, "listUndelivered">,
+    private readonly orders?: Pick<OrderRepository, "findAwaitingCard">,
   ) {}
 
   async hold(orderId: Id, lines: readonly StockHoldLine[]): Promise<void> {
@@ -27,10 +28,12 @@ export class StockHold {
 
   private async reserve(orderId: Id, request: ReadonlyArray<{ productId: Id; quantity: number }>) {
     if (!this.reservations) return undefined;
-    // Paid sales come first: one that Inventory has not deducted yet may have outlived its own hold.
-    for (const sale of (await this.outbox?.listUndelivered(100)) ?? []) {
-      await this.reservations.reserve(sale.saleId, sale.items);
-    }
+    // Others come first if their hold may have run out: orders whose card may still be charged, and paid
+    // sales Inventory has not deducted yet. Read in this order, an order paid in between is not missed.
+    const awaitingCard = (await this.orders?.findAwaitingCard(request.map(({ productId }) => productId), 100)) ?? [];
+    const undelivered = (await this.outbox?.listUndelivered(100)) ?? [];
+    for (const sale of undelivered) await this.reservations.reserve(sale.saleId, sale.items);
+    for (const order of awaitingCard) await this.reservations.reserve(order.orderId, order.items);
     return this.reservations.reserve(orderId, request);
   }
 

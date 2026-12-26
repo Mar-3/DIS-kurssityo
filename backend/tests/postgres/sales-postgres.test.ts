@@ -123,6 +123,28 @@ test("expiry cancels only old unpaid orders without a card payment in progress",
   assert.deepEqual(statuses, ["cancelled", "pending_payment", "pending_payment"]);
 });
 
+test("orders awaiting a card payment are found by product until the payment ends", { skip }, async () => {
+  const sales = module();
+  const [older, newer] = [await createOrder(sales), await createOrder(sales)];
+  await createOrder(sales);
+  const payments = [await sales.payments.beginCard(newer.id, "newer"), await sales.payments.beginCard(older.id, "older")];
+  const find = (productId: string, limit = 10) => sales.orderRepository.findAwaitingCard([productId, "999"], limit);
+  await db.query("UPDATE app.customerorder SET createdat = now() - interval '1 hour' WHERE id = $1", [older.id]);
+  // A second line: every line of the order is held, not only the product asked for.
+  await db.query(`INSERT INTO app.orderitem (id, orderid, productid, productean, productname, quantity, unitpriceminor, linetotalminor, currency)
+    VALUES (gen_random_uuid(), $1, 2, '5901234123457', 'Bread', 3, 100, 300, 'EUR')`, [older.id]);
+  const [first, second] = await find("1");
+  assert.equal(first?.orderId, older.id);
+  assert.deepEqual([...first!.items].sort((left, right) => left.quantity - right.quantity), [{ productId: "1", quantity: 1 }, { productId: "2", quantity: 3 }]);
+  assert.deepEqual(second, { orderId: newer.id, items: [{ productId: "1", quantity: 1 }] });
+  assert.equal((await find("1", 1)).length, 1);
+  assert.deepEqual((await find("2")).map(({ orderId }) => orderId), [older.id]);
+  assert.deepEqual(await find("3"), []);
+  await sales.payments.applyCardOutcome(payments[0]!.id, "failed");
+  await sales.payments.applyCardOutcome(payments[1]!.id, "succeeded");
+  assert.deepEqual(await find("1"), []);
+});
+
 test("IDs that are not UUIDs are reported as not found", { skip }, async () => {
   const sales = module();
   assert.equal(await sales.checkout.get("not-a-uuid"), null);

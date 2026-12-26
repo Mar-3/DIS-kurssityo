@@ -100,6 +100,21 @@ export class PostgresOrderRepository implements OrderRepository {
     return result.rows.map((row: Row) => String(row.id));
   }
 
+  async findAwaitingCard(productIds: readonly Id[], limit: number) {
+    const result = await this.db.query<{ id: string; items: Array<{ productId: string; quantity: number }> }>(
+      `SELECT o.id, json_agg(json_build_object('productId', i.productid::text, 'quantity', i.quantity)) AS items
+         FROM app.customerorder o
+         JOIN app.orderitem i ON i.orderid = o.id
+        WHERE o.status = 'pending_payment'
+          AND o.id IN (SELECT orderid FROM app.payment WHERE status IN ('pending', 'processing'))
+        GROUP BY o.id
+       HAVING bool_or(i.productid = ANY($1::bigint[]))
+        ORDER BY o.createdat LIMIT $2`,
+      [productIds, limit],
+    );
+    return result.rows.map((row) => ({ orderId: row.id, items: row.items }));
+  }
+
   private async loadOrderItems(orderId: Id, currency: string): Promise<OrderItem[]> {
     const result = await this.db.query(
       `SELECT ${ITEM_COLUMNS} FROM app.orderitem i WHERE i.orderid = $1 ORDER BY i.id`,

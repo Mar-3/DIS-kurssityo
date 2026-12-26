@@ -419,6 +419,10 @@ async function reservationFixture(coffeeStock: number) {
   });
   return {
     ...sales,
+    held: () => inventory.heldQuantity("product-1", new Date(time).toISOString()),
+    adjustStock: (delta: number) => new DefaultInventoryService(inventory).adjustStock({
+      productId: "product-1", delta, reason: "correction", employeeId: "4", idempotencyKey: `adjust-${time}-${delta}`,
+    }),
     stock: async () => (await inventory.findProductById("product-1"))!.stockQuantity,
     advanceTime(milliseconds: number) { time += milliseconds; },
     setInventoryUp(value: boolean) { up = value; },
@@ -499,6 +503,59 @@ test("a paid sale keeps its stock until Inventory has deducted it, even after it
   await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
   assert.equal((await sales.dispatcher().dispatchBatch()).delivered, 1);
   assert.equal(await sales.stock(), 0);
+});
+
+test("an order keeps its stock while its card payment is in progress, however long that takes", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  const payment = await sales.payments.beginCard(order.id, "card");
+  for (const status of ["pending", "processing"] as const) {
+    if (status === "processing") await sales.payments.applyCardOutcome(payment.id, status);
+    sales.advanceTime(3 * 60 * 60_000);
+    await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError, status);
+  }
+  await sales.payments.applyCardOutcome(payment.id, "succeeded");
+  assert.equal(await sales.stock(), 0);
+  assert.equal(await sales.held(), 0);
+});
+
+test("a card payment approved while a hold is being renewed does not lose its stock", async () => {
+  const sales = await reservationFixture(1);
+  const order = await sales.checkout.checkout(await sales.cart(1));
+  const payment = await sales.payments.beginCard(order.id, "card");
+  sales.advanceTime(3 * 60 * 60_000);
+  const request = await sales.cart(1);
+  const list = sales.outboxRepository.listUndelivered.bind(sales.outboxRepository);
+  sales.outboxRepository.listUndelivered = async (limit) => {
+    const events = await list(limit);
+    // Approved right after this read, with Inventory unable to deduct it yet.
+    sales.setInventoryUp(false);
+    await sales.payments.applyCardOutcome(payment.id, "succeeded");
+    sales.setInventoryUp(true);
+    return events;
+  };
+  await assert.rejects(sales.checkout.checkout(request), InsufficientStockError);
+});
+
+for (const outcome of ["failed", "cancelled"] as const) {
+  test(`a ${outcome} card payment lets the hold run out`, async () => {
+    const sales = await reservationFixture(1);
+    const order = await sales.checkout.checkout(await sales.cart(1));
+    await sales.payments.applyCardOutcome((await sales.payments.beginCard(order.id, "card")).id, outcome);
+    await assert.rejects(async () => sales.checkout.checkout(await sales.cart(1)), InsufficientStockError);
+    sales.advanceTime(60_000);
+    await sales.checkout.checkout(await sales.cart(1));
+  });
+}
+
+test("a stock correction is not blocked by holds, and the held quantity stays visible", async () => {
+  const sales = await reservationFixture(3);
+  await sales.checkout.checkout(await sales.cart(2));
+  assert.equal(await sales.held(), 2);
+  assert.equal((await sales.adjustStock(-2)).adjustment.quantityAfter, 1);
+  assert.equal(await sales.held(), 2);
+  sales.advanceTime(60_000);
+  assert.equal(await sales.held(), 0, "an expired hold does not count");
 });
 
 test("undelivered sales are retried at least once a minute", async () => {

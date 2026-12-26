@@ -68,6 +68,8 @@ CREATE TABLE app.payment (
 );
 
 CREATE INDEX payment_order_idx ON app.payment (orderid);
+-- Payments still in progress: their orders keep their stock.
+CREATE INDEX payment_open_idx ON app.payment (orderid) WHERE status IN ('pending', 'processing');
 -- An order can be paid only once.
 CREATE UNIQUE INDEX payment_one_success_per_order_uq ON app.payment (orderid) WHERE status = 'succeeded';
 

@@ -58,14 +58,14 @@ export function createSalesModule(options: SalesModuleOptions = {}) {
   const clock = options.clock ?? systemClock;
   const productCatalog = options.productCatalog ?? new MemoryProductCatalogRepository(sampleProducts);
   const cartRepository = options.cartRepository ?? new MemoryCartRepository();
-  const orderRepository = options.orderRepository ?? new MemoryOrderRepository();
   const paymentRepository = options.paymentRepository ?? new MemoryPaymentRepository();
+  const orderRepository = options.orderRepository ?? new MemoryOrderRepository(paymentRepository);
   const receiptRepository = options.receiptRepository ?? new MemoryReceiptRepository();
   const outboxRepository = options.outboxRepository ?? new MemoryOutboxRepository();
   const cardPaymentProvider = options.cardPaymentProvider ?? new MemoryCardPaymentProvider();
   const productLookup = new ProductLookupService(productCatalog, options.catalogSource);
   const carts = new CartService(cartRepository, productLookup, ids, clock);
-  const stockHold = new StockHold(options.stockReservations, outboxRepository);
+  const stockHold = new StockHold(options.stockReservations, outboxRepository, orderRepository);
   const checkout = new CheckoutService(cartRepository, orderRepository, productLookup, ids, clock, stockHold);
   const saleTransaction = options.saleTransaction ?? new MemorySaleTransaction({
     orders: orderRepository, payments: paymentRepository, receipts: receiptRepository, outbox: outboxRepository,

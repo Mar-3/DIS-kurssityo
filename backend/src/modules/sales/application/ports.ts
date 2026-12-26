@@ -30,6 +30,8 @@ export interface OrderRepository {
   findByIdempotencyKey(scope: string, key: string): Promise<CustomerOrder | null>;
   /** IDs of orders still awaiting payment, oldest first. May leave out orders with a payment in progress. */
   findUnpaidCreatedBefore(cutoff: string, limit: number): Promise<readonly Id[]>;
+  /** Unpaid orders with a card payment still in progress that contain any of the products, oldest first, with all their lines. */
+  findAwaitingCard(productIds: readonly Id[], limit: number): Promise<ReadonlyArray<{ orderId: Id; items: ReadonlyArray<{ productId: Id; quantity: number }> }>>;
 }
 
 export interface PaymentRepository {
