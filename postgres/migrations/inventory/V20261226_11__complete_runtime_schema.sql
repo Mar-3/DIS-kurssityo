@@ -19,7 +19,17 @@ BEGIN
   END IF;
 END $$;
 
-ALTER TABLE app.product ALTER COLUMN name TYPE VARCHAR(200);
+-- PostgreSQL refuses to change a published column's type, so the table leaves the catalog publication
+-- meanwhile. Subscribers never see that: both changes commit together.
+DO $$
+BEGIN
+  IF (SELECT character_maximum_length FROM information_schema.columns
+      WHERE table_schema = 'app' AND table_name = 'product' AND column_name = 'name') < 200 THEN
+    ALTER PUBLICATION inventory_sales_catalog_pub DROP TABLE app.product;
+    ALTER TABLE app.product ALTER COLUMN name TYPE VARCHAR(200);
+    ALTER PUBLICATION inventory_sales_catalog_pub ADD TABLE app.product (id, name, ean, active, salepriceminor, currency, version, updatedat);
+  END IF;
+END $$;
 ALTER TABLE app.product ADD COLUMN IF NOT EXISTS description VARCHAR(1000);
 ALTER TABLE app.product ALTER COLUMN description TYPE VARCHAR(1000);
 ALTER TABLE app.product ALTER COLUMN ean SET NOT NULL;

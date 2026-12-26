@@ -48,7 +48,6 @@ if (config.environment === "production") {
 }
 
 const logger = createConsoleLogger(config.environment);
-// TODO: Add PostgreSQL integration tests for module-owned migrations, repository constraints and identity sequences, correct seed placement, data preservation, and restart/retry recovery across module boundaries.
 const employeesDatabase = config.databases.employees
   ? new PostgresDatabase(config.databases.employees, "bean-counter-employees")
   : undefined;
@@ -200,6 +199,7 @@ if (!inventoryDatabase) {
 } else {
   try {
     await inventoryDatabase.checkHealth();
+    await requireTable(inventoryDatabase, "app.productlocation", "postgres/migrations/inventory/V20261226_11__complete_runtime_schema.sql");
     if (config.environment === "development") {
       const added = await ensureDemoProducts(inventoryRepository, sampleInventoryProducts);
       if (added > 0) logger.info({ count: added }, "Added demo products to the Inventory database");
