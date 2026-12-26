@@ -1,3 +1,4 @@
+import type { InventoryRepository } from "./application/ports.js";
 import type { Product } from "./domain/models.js";
 import { calculatePricing } from "./domain/pricing.js";
 import { sampleProducts } from "../sales/infrastructure/memory/fixtures.js";
@@ -62,4 +63,17 @@ export function createDemoProducts(updatedAt = "2026-01-01T00:00:00.000Z"): Prod
     });
   }
   return products;
+}
+
+/**
+ * Adds the demo catalog to an empty Inventory, or finishes adding it if an earlier run was
+ * interrupted. Does nothing once Inventory holds any other product. Returns how many were added.
+ */
+export async function ensureDemoProducts(repository: InventoryRepository, products: readonly Product[]): Promise<number> {
+  const existing = new Set((await repository.listProducts({})).map((product) => product.ean));
+  const demo = new Set(products.map((product) => product.ean));
+  if ([...existing].some((ean) => !demo.has(ean))) return 0;
+  const missing = products.filter((product) => !existing.has(product.ean));
+  for (const product of missing) await repository.createProduct(product);
+  return missing.length;
 }

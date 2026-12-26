@@ -29,7 +29,7 @@ import {
 } from "./modules/sales/index.js";
 import { InMemoryInventoryRepository } from "./modules/inventory/infrastructure/memory/inventory.repository.js";
 import type { Product as InventoryProduct } from "./modules/inventory/domain/models.js";
-import { createDemoProducts } from "./modules/inventory/demo-products.js";
+import { createDemoProducts, ensureDemoProducts } from "./modules/inventory/demo-products.js";
 import { ensureDemoProductSuppliers } from "./modules/inventory/demo-supplier.js";
 import { ensureDemoProductLocations } from "./modules/inventory/demo-locations.js";
 import { ensureDemoTransactions } from "./modules/inventory/demo-transactions.js";
@@ -183,12 +183,9 @@ if (!inventoryDatabase) {
 } else {
   try {
     await inventoryDatabase.checkHealth();
-    // Development convenience: an empty Inventory database gets the demo products once.
-    if (config.environment === "development" && (await inventoryRepository.listProducts({})).length === 0) {
-      for (const product of sampleInventoryProducts) await inventoryRepository.createProduct(product);
-      logger.info({ count: sampleInventoryProducts.length }, "Seeded empty Inventory database with demo products");
-    }
     if (config.environment === "development") {
+      const added = await ensureDemoProducts(inventoryRepository, sampleInventoryProducts);
+      if (added > 0) logger.info({ count: added }, "Added demo products to the Inventory database");
       await ensureDemoProductSuppliers(inventoryRepository, sampleInventoryProducts);
       await ensureDemoProductLocations(inventoryRepository, sampleInventoryProducts);
     }
@@ -222,7 +219,10 @@ if (config.environment === "development") {
     outboxRepository: salesOutbox,
     inventorySalesPort,
   });
-  await ensureDemoTransactions(inventoryRepository, seedSales, inventoryProducts);
+  // Example data is optional: a problem with it must not keep the API from starting.
+  await ensureDemoTransactions(inventoryRepository, seedSales, inventoryProducts).catch((error: unknown) => {
+    logger.error({ reason: error instanceof Error ? error.message : "Unknown error" }, "Demo transactions could not be completed; continuing without them");
+  });
 }
 const app = createApp({
   config,
