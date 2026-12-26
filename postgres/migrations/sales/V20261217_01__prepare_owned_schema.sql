@@ -22,7 +22,15 @@ ALTER TABLE app.orderitem ADD COLUMN IF NOT EXISTS quantity BIGINT;
 ALTER TABLE app.orderitem ADD COLUMN IF NOT EXISTS unitpriceminor BIGINT;
 ALTER TABLE app.orderitem ADD COLUMN IF NOT EXISTS linetotalminor BIGINT;
 ALTER TABLE app.orderitem ADD COLUMN IF NOT EXISTS currency CHAR(3);
-CREATE UNIQUE INDEX IF NOT EXISTS customerorder_employee_idempotency_uq ON app.customerorder (handleremployeeid, idempotencykey) WHERE idempotencykey IS NOT NULL;
+-- Newer order tables have employeeid instead, with its own unique constraint.
+DO $migration$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'app' AND table_name = 'customerorder' AND column_name = 'handleremployeeid') THEN
+        CREATE UNIQUE INDEX IF NOT EXISTS customerorder_employee_idempotency_uq ON app.customerorder (handleremployeeid, idempotencykey) WHERE idempotencykey IS NOT NULL;
+    END IF;
+END
+$migration$;
 ALTER TABLE app.product ADD COLUMN IF NOT EXISTS ean VARCHAR(14);
 ALTER TABLE app.product ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE app.product ADD COLUMN IF NOT EXISTS salepriceminor BIGINT;

@@ -15,7 +15,9 @@
 
 SELECT format(
     'CREATE SUBSCRIPTION sales_product_catalog_sub CONNECTION %L PUBLICATION inventory_sales_catalog_pub WITH (copy_data = %s, create_slot = true, enabled = true)',
-    format('host=inventory port=5432 dbname=%L user=%L password=%L sslmode=disable', :'inventory_db', :'catalog_user', :'catalog_password'),
+    -- A connection string escapes ' and \ with a backslash, unlike an SQL literal.
+    (SELECT 'host=inventory port=5432 sslmode=disable ' || string_agg(format('%s=''%s''', key, regexp_replace(value, '([''\\])', '\\\1', 'g')), ' ')
+       FROM (VALUES ('dbname', :'inventory_db'), ('user', :'catalog_user'), ('password', :'catalog_password')) AS setting(key, value)),
     CASE WHEN lower(:'copy_data') = 'true' THEN 'true' ELSE 'false' END
 )
 WHERE NOT EXISTS (
