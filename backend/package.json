@@ -13,6 +13,7 @@
     "start": "node --env-file-if-exists=.env dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:business-logic": "tsx --test tests/employees-module.test.ts tests/inventory-module.test.ts tests/sales-module.test.ts tests/sale-flow-rules.test.ts tests/stock-rules.test.ts",
     "test:postgres": "tsx --test --test-concurrency=1 tests/postgres/*.test.ts",
     "generate:eans": "node ./scripts/generate-eans.js",
     "seed:demo": "node --env-file-if-exists=.env --import tsx ./scripts/seed-demo-catalog.ts"

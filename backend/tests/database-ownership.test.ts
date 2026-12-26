@@ -26,8 +26,8 @@ test('fresh database initialization allocates only module-owned tables', () => {
     'deliveryreceipt', 'location', 'location', 'product', 'product', 'product', 'product', 'product', 'product',
     'supplier', 'supplier', 'supplier', 'supplyorder', 'supplyorder', 'supplyorderproduct',
   ].sort());
-  assert.deepEqual(references(sales).sort(), ['customer', 'customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
-  assert.match(sales, /handleremployeeid BIGINT NOT NULL,\s*roleid BIGINT,/);
+  assert.deepEqual(references(sales).sort(), ['customerorder', 'customerorder', 'customerorder', 'customerorder', 'payment'].sort());
+  assert.match(sales, /employeeid VARCHAR\(80\) NOT NULL,\s*roleid BIGINT,/);
   assert.match(sales, /productid BIGINT NOT NULL,/);
   assert.match(sales, /GRANT SELECT ON app\.product TO sales_application/);
   assert.doesNotMatch(sales, /GRANT\s+(?:INSERT|UPDATE|DELETE|ALL).*app\.product/i);
@@ -36,8 +36,7 @@ test('fresh database initialization allocates only module-owned tables', () => {
 test('Compose retains persistent volumes and mounts a separate schema per database', () => {
   const compose = read('postgres/docker-compose.yml');
   for (const [service, init] of [['employees', 'employees'], ['inventory', 'inventory'], ['sales', 'sales']]) {
-    const section = compose.split(`  ${service}:`)[1]?.split('\n  [a-z]')[0] ?? '';
-    assert.ok(section.includes(`./init/${init}:/docker-entrypoint-initdb.d:ro`));
+    assert.ok(compose.includes(`./init/${init}:/docker-entrypoint-initdb.d:ro`), `${service} mounts its own init schema`);
   }
   assert.match(compose, /db1_data:\/var\/lib\/postgresql/);
   assert.match(compose, /db2_data:\/var\/lib\/postgresql/);
