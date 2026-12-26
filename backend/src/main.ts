@@ -9,13 +9,25 @@ import { requirePermissions, requireRoles } from "./http/middleware/authorize.js
 import type { ModuleContext } from "./modules/module-context.js";
 import { createEmployeesRouter, resolveEmployeeAuthorization } from "./modules/employees/index.js";
 import { InMemoryEmployeeRepository } from "./modules/employees/infrastructure/memory/employee.repository.js";
-import { ScryptPasswordHasher } from "./modules/employees/application/password-hasher.js";
+import { PostgresEmployeeRepository } from "./modules/employees/infrastructure/postgres/employee.repository.js";
+import { ScryptPasswordHasher, hashDemoPassword } from "./modules/employees/application/password-hasher.js";
 import { createInventoryModule, PostgresCatalogOutbox, PostgresInventoryRepository } from "./modules/inventory/index.js";
 import type { InventoryRepository } from "./modules/inventory/index.js";
 import { PostgresDatabase } from "./shared/database/postgres.js";
-import { createSalesRouter } from "./modules/sales/index.js";
+import {
+  createSalesModule,
+  createSalesRouter,
+  PostgresOrderRepository,
+  PostgresPaymentRepository,
+  PostgresProductCatalogRepository,
+  PostgresReceiptRepository,
+  PostgresOutboxRepository,
+} from "./modules/sales/index.js";
 import { InMemoryInventoryRepository } from "./modules/inventory/infrastructure/memory/inventory.repository.js";
-import { calculatePricing } from "./modules/inventory/domain/pricing.js";
+import { createDemoProducts } from "./modules/inventory/demo-products.js";
+import { ensureDemoProductSuppliers } from "./modules/inventory/demo-supplier.js";
+import { ensureDemoProductLocations } from "./modules/inventory/demo-locations.js";
+import { ensureDemoTransactions } from "./modules/inventory/demo-transactions.js";
 import { sampleProducts } from "./modules/sales/infrastructure/memory/fixtures.js";
 import { MemoryProductCatalogRepository, MemoryReceiptRepository } from "./modules/sales/infrastructure/memory/memory-repositories.js";
 import type { Receipt as SalesReceipt } from "./modules/sales/domain/models.js";
@@ -28,10 +40,21 @@ if (config.environment === "production") {
 
 const logger = createConsoleLogger(config.environment);
 const sessionStore = new InMemorySessionStore();
-// TODO(E-21/E-22): Wire Employees-owned PostgreSQL account/audit adapters and revoke sessions when an account is disabled.
-// TODO: Replace the other volatile session and module repositories/outboxes with their module-owned PostgreSQL adapters before production use.
+// TODO(E-21/E-22): Revoke active sessions when an account is disabled.
+// Session storage and shopping carts remain in-memory for this development prototype.
 // TODO: Add PostgreSQL integration tests for module-owned migrations, repository constraints and identity sequences, correct seed placement, data preservation, and restart/retry recovery across module boundaries.
-const employeeRepository = new InMemoryEmployeeRepository();
+const employeesDatabase = config.databases.employees
+  ? new PostgresDatabase(config.databases.employees, "bean-counter-employees")
+  : undefined;
+const employeeRepository = employeesDatabase
+  ? new PostgresEmployeeRepository(employeesDatabase)
+  : new InMemoryEmployeeRepository();
+if (employeesDatabase) {
+  await employeesDatabase.checkHealth();
+  if (config.environment === "development" && process.env.EMPLOYEES_DEMO_MODE === "true") {
+    await (employeeRepository as PostgresEmployeeRepository).ensureDemoAccounts(hashDemoPassword);
+  }
+}
 const employeeDependencies = { employees: employeeRepository, audit: employeeRepository, passwords: new ScryptPasswordHasher() };
 const authResolver = {
   async resolveUser(userId: string) {
@@ -54,11 +77,13 @@ const moduleContext: ModuleContext = {
 // otherwise the volatile in-memory repository.
 const inventoryDatabase = config.databases.inventory ? new PostgresDatabase(config.databases.inventory, "bean-counter-inventory") : undefined;
 const inventoryRepository: InventoryRepository = inventoryDatabase ? new PostgresInventoryRepository(inventoryDatabase) : new InMemoryInventoryRepository();
-// TODO: Replace this in-process catalog mirror with Sales' PostgreSQL logical-replication subscription.
-const salesCatalog = new MemoryProductCatalogRepository(inventoryDatabase ? [] : sampleProducts);
-// Sales-owned receipts, read by Inventory's warehouse billing view (customer purchases)
-// through its SalesReceiptReader port, never through the Sales database.
-const salesReceipts = new MemoryReceiptRepository();
+const salesDatabase = config.databases.sales ? new PostgresDatabase(config.databases.sales, "bean-counter-sales") : undefined;
+if (salesDatabase) await salesDatabase.checkHealth();
+const salesCatalog = salesDatabase
+  ? new PostgresProductCatalogRepository(salesDatabase)
+  : new MemoryProductCatalogRepository(inventoryDatabase ? [] : sampleProducts);
+// Inventory's warehouse billing view reads customer purchase summaries through this port.
+const salesReceipts = salesDatabase ? new PostgresReceiptRepository(salesDatabase) : new MemoryReceiptRepository();
 const toCustomerPurchase = async (receipt: SalesReceipt): Promise<WarehouseReceiptSummary> => ({
   id: receipt.orderId,
   type: "customer_purchase",
@@ -87,9 +112,9 @@ const inventoryModule = createInventoryModule(moduleContext, {
     },
   },
   ...(inventoryDatabase ? { catalogOutbox: new PostgresCatalogOutbox(inventoryDatabase) } : {}),
-  catalogPublisher: {
+  catalogPublisher: salesDatabase ? { async publish() {} } : {
     async publish(event) {
-      await salesCatalog.replace({
+      await (salesCatalog as MemoryProductCatalogRepository).replace({
         productId: event.product.id,
         ean: event.product.ean,
         name: event.product.name,
@@ -101,22 +126,11 @@ const inventoryModule = createInventoryModule(moduleContext, {
     },
   },
 });
-const seededAt = new Date().toISOString();
-const sampleInventoryProducts = sampleProducts.map((product) => ({
-  id: product.productId,
-  name: product.name,
-  ean: product.ean,
-  active: product.active,
-  pricing: calculatePricing(Math.floor(product.unitPriceMinor * 0.6), product.unitPriceMinor, product.currency, seededAt),
-  stockQuantity: product.active ? 100 : 0,
-  reorderLevel: null,
-  locationIds: [],
-  createdAt: seededAt,
-  updatedAt: seededAt,
-  version: 1,
-}));
+const sampleInventoryProducts = createDemoProducts(new Date().toISOString());
 if (!inventoryDatabase) {
   await Promise.all(sampleInventoryProducts.map((product) => inventoryRepository.createProduct(product)));
+  await ensureDemoProductSuppliers(inventoryRepository, sampleInventoryProducts);
+  await ensureDemoProductLocations(inventoryRepository, sampleInventoryProducts);
 } else {
   try {
     await inventoryDatabase.checkHealth();
@@ -125,9 +139,13 @@ if (!inventoryDatabase) {
       for (const product of sampleInventoryProducts) await inventoryRepository.createProduct(product);
       logger.info({ count: sampleInventoryProducts.length }, "Seeded empty Inventory database with demo products");
     }
-    // Fill the in-process Sales catalog from Inventory so checkout uses Inventory's product IDs and prices.
-    for (const product of await inventoryRepository.listProducts({})) {
-      await salesCatalog.replace({
+    if (config.environment === "development") {
+      await ensureDemoProductSuppliers(inventoryRepository, sampleInventoryProducts);
+      await ensureDemoProductLocations(inventoryRepository, sampleInventoryProducts);
+    }
+    // Keep the memory fallback catalog aligned when Sales PostgreSQL is not configured.
+    if (!salesDatabase) for (const product of await inventoryRepository.listProducts({})) {
+      await (salesCatalog as MemoryProductCatalogRepository).replace({
         productId: product.id,
         ean: product.ean,
         name: product.name,
@@ -143,6 +161,29 @@ if (!inventoryDatabase) {
     process.exit(1);
   }
 }
+if (config.environment === "development") {
+  const inventoryProducts = await inventoryRepository.listProducts({});
+  const seedCatalog = new MemoryProductCatalogRepository(inventoryProducts.map((product) => ({
+    productId: product.id,
+    ean: product.ean,
+    name: product.name,
+    active: product.active,
+    unitPriceMinor: product.pricing.salePriceMinor,
+    currency: product.pricing.currency,
+    catalogUpdatedAt: product.updatedAt,
+  })));
+  const seedSales = createSalesModule({
+    productCatalog: seedCatalog,
+    ...(salesDatabase ? {
+      orderRepository: new PostgresOrderRepository(salesDatabase),
+      paymentRepository: new PostgresPaymentRepository(salesDatabase),
+      receiptRepository: new PostgresReceiptRepository(salesDatabase),
+      outboxRepository: new PostgresOutboxRepository(salesDatabase),
+    } : {}),
+    inventorySalesPort: { publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined) },
+  });
+  await ensureDemoTransactions(inventoryRepository, seedSales, inventoryProducts);
+}
 const app = createApp({
   config,
   logger,
@@ -152,6 +193,11 @@ const app = createApp({
     sales: createSalesRouter(moduleContext, {
       productCatalog: salesCatalog,
       receiptRepository: salesReceipts,
+      ...(salesDatabase ? {
+        orderRepository: new PostgresOrderRepository(salesDatabase),
+        paymentRepository: new PostgresPaymentRepository(salesDatabase),
+        outboxRepository: new PostgresOutboxRepository(salesDatabase),
+      } : {}),
       inventorySalesPort: { publish: (event) => inventoryModule.saleCompletedConsumer.consume(event).then(() => undefined) },
     }),
   },
@@ -176,6 +222,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
         process.exitCode = 1;
       }
       void inventoryDatabase?.close();
+      void employeesDatabase?.close();
+      void salesDatabase?.close();
     });
   });
 }

@@ -1,0 +1,169 @@
+import { randomUUID } from "node:crypto";
+import { pgConstraint, pgErrorCode, type PostgresDatabase } from "../../../../shared/database/postgres.js";
+import { EmployeeConflictError } from "../../application/ports.js";
+import type {
+  CreatedEmployee,
+  EmployeeAuditEvent,
+  EmployeeAuditRepository,
+  EmployeeAuthorizationRecord,
+  EmployeeLoginRecord,
+  EmployeeRepository,
+  EmployeeSummary,
+  NewEmployeeRecord,
+} from "../../application/ports.js";
+import type { EmployeeRole } from "../../../../shared/types/identifiers.js";
+
+type Row = Record<string, unknown>;
+
+const EMPLOYEE_SELECT = `
+  SELECT e.id AS employeeid, u.id AS userid, u.username, u.email, u.passwordhash,
+         r.name AS role, e.firstname, COALESCE(e.lastname, '') AS lastname,
+         u.status = 'active' AS accountactive, e.status = 'active' AS employeeactive
+  FROM app.employee e
+  JOIN app.role r ON r.id = e.roleid
+  JOIN app.useraccount u ON u.employeeid = e.id`;
+
+/** Employee and account records are committed together in the Employees database. */
+export class PostgresEmployeeRepository implements EmployeeRepository, EmployeeAuditRepository {
+  constructor(private readonly db: PostgresDatabase) {}
+
+  async findLoginByUsername(username: string): Promise<EmployeeLoginRecord | null> {
+    const result = await this.db.query(`${EMPLOYEE_SELECT} WHERE lower(u.username) = lower($1)`, [username]);
+    return result.rows[0] ? mapLogin(result.rows[0]) : null;
+  }
+
+  async findAuthorizationByUserId(userId: string): Promise<EmployeeAuthorizationRecord | null> {
+    const employeeId = parseUserId(userId);
+    if (employeeId === null) return null;
+    const result = await this.db.query(`${EMPLOYEE_SELECT} WHERE e.id = $1`, [employeeId]);
+    if (!result.rows[0]) return null;
+    const row = result.rows[0];
+    return {
+      employeeId: Number(row.employeeid),
+      userId: `employee-${String(row.employeeid)}`,
+      username: String(row.username),
+      role: row.role as EmployeeRole,
+      accountActive: Boolean(row.accountactive),
+      employeeActive: Boolean(row.employeeactive),
+    };
+  }
+
+  async listEmployees(): Promise<readonly EmployeeSummary[]> {
+    const result = await this.db.query(`${EMPLOYEE_SELECT} ORDER BY e.id`);
+    return result.rows.map((row: Row) => ({
+      employeeId: Number(row.employeeid),
+      userId: `employee-${String(row.employeeid)}`,
+      username: String(row.username),
+      email: String(row.email),
+      role: row.role as EmployeeRole,
+      firstName: String(row.firstname),
+      lastName: String(row.lastname),
+      isActive: Boolean(row.employeeactive),
+    }));
+  }
+
+  async createEmployee(input: NewEmployeeRecord): Promise<CreatedEmployee> {
+    try {
+      return await this.db.transaction(async (client) => {
+        const role = await client.query<{ id: string }>("SELECT id FROM app.role WHERE name = $1", [input.role]);
+        if (!role.rows[0]) throw new Error(`Employee role '${input.role}' is not configured.`);
+        const insertedEmployee = await client.query<{ id: string }>(
+          `INSERT INTO app.employee (firstname, lastname, roleid) VALUES ($1, $2, $3) RETURNING id`,
+          [input.firstName, input.lastName, role.rows[0].id],
+        );
+        const employeeId = String(insertedEmployee.rows[0]?.id);
+        await client.query(
+          `INSERT INTO app.useraccount (employeeid, username, email, passwordhash)
+           VALUES ($1, $2, $3, $4)`,
+          [employeeId, input.username, input.email, input.passwordHash],
+        );
+        return { employeeId: Number(employeeId), userId: `employee-${employeeId}` };
+      });
+    } catch (error) {
+      const constraint = pgConstraint(error);
+      if (pgErrorCode(error) === "23505" && constraint && ["useraccount_username_key", "useraccount_email_key"].includes(constraint)) {
+        throw new EmployeeConflictError();
+      }
+      throw error;
+    }
+  }
+
+  async append(event: EmployeeAuditEvent): Promise<void> {
+    const actorId = event.actorUserId ? parseUserId(event.actorUserId) : null;
+    await this.db.query(
+      `INSERT INTO app.auditrecord
+         (eventid, actoremployeeid, action, resourcetype, resourceid, occurredat, outcome, summary)
+       VALUES ($1, $2, $3, 'employee', $4, $5, $6, $7::jsonb)`,
+      [randomUUID(), actorId, event.action, event.username ?? event.actorUserId ?? "unknown", event.occurredAt,
+       event.success ? "success" : "failure", JSON.stringify({ username: event.username ?? null })],
+    );
+  }
+
+  async listRecent(limit: number): Promise<readonly EmployeeAuditEvent[]> {
+    const result = await this.db.query(
+      `SELECT action, summary, outcome, occurredat, actoremployeeid
+       FROM app.auditrecord ORDER BY occurredat DESC, id DESC LIMIT $1`,
+      [Math.max(0, Math.min(500, Math.floor(limit)))],
+    );
+    return result.rows.map((row: Row) => {
+      const summary = typeof row.summary === "string" ? JSON.parse(row.summary) as Row : row.summary as Row;
+      const actorId = row.actoremployeeid == null ? null : Number(row.actoremployeeid);
+      return {
+        action: row.action as EmployeeAuditEvent["action"],
+        ...(typeof summary?.username === "string" ? { username: summary.username } : {}),
+        ...(actorId === null ? {} : { actorUserId: `employee-${actorId}` }),
+        success: row.outcome === "success",
+        occurredAt: row.occurredat instanceof Date ? row.occurredat.toISOString() : String(row.occurredat),
+      };
+    });
+  }
+
+  /** Seed the five documented demo identities without replacing existing account data. */
+  async ensureDemoAccounts(hashPassword: (password: string) => string): Promise<void> {
+    const demo = [
+      ["admin1", "admin@beancounter.fi", "Admin", "Root", "database_administrator"],
+      ["manager1", "sanna.j@beancounter.fi", "Sanna", "Johtaja", "sales_manager"],
+      ["warehouse1", "mikko.v@beancounter.fi", "Mikko", "Varasto", "warehouse_employee"],
+      ["cashier1", "jordan.diaz@beancounter.fi", "Jordan", "Diaz", "cashier"],
+      ["support1", "timo.t@beancounter.fi", "Timo", "Tuki", "customer_support"],
+    ] as const;
+    await this.db.transaction(async (client) => {
+      for (const [username, email, firstName, lastName, roleName] of demo) {
+        const existing = await client.query("SELECT 1 FROM app.useraccount WHERE username = $1 OR email = $2", [username, email]);
+        if (existing.rowCount) continue;
+        const role = await client.query<{ id: string }>("SELECT id FROM app.role WHERE name = $1", [roleName]);
+        if (!role.rows[0]) throw new Error(`Employee role '${roleName}' is not configured.`);
+        const employee = await client.query<{ id: string }>(
+          "INSERT INTO app.employee (firstname, lastname, roleid) VALUES ($1, $2, $3) RETURNING id",
+          [firstName, lastName, role.rows[0].id],
+        );
+        await client.query(
+          "INSERT INTO app.useraccount (employeeid, username, email, passwordhash) VALUES ($1, $2, $3, $4)",
+          [employee.rows[0]?.id, username, email, hashPassword("pass123")],
+        );
+      }
+    });
+  }
+}
+
+function parseUserId(userId: string): number | null {
+  const match = /^employee-(\d+)$/.exec(userId);
+  if (!match?.[1]) return null;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function mapLogin(row: Row): EmployeeLoginRecord {
+  return {
+    employeeId: Number(row.employeeid),
+    userId: `employee-${String(row.employeeid)}`,
+    username: String(row.username),
+    email: String(row.email),
+    passwordHash: String(row.passwordhash),
+    role: row.role as EmployeeRole,
+    firstName: String(row.firstname),
+    lastName: String(row.lastname),
+    accountActive: Boolean(row.accountactive),
+    employeeActive: Boolean(row.employeeactive),
+  };
+}

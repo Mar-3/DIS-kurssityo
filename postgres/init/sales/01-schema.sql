@@ -8,29 +8,28 @@ CREATE TABLE app.customer (
 );
 
 CREATE TABLE app.customerorder (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    firstname VARCHAR(100) NOT NULL,
-    lastname VARCHAR(100),
-    customerid BIGINT NOT NULL REFERENCES app.customer(id) ON DELETE RESTRICT,
-    handleremployeeid BIGINT NOT NULL,
+    id UUID PRIMARY KEY,
+    cartid UUID NOT NULL,
+    customerid VARCHAR(200) NOT NULL,
+    employeeid VARCHAR(80) NOT NULL,
     roleid BIGINT,
     status VARCHAR(24) NOT NULL DEFAULT 'pending_payment' CHECK (status IN ('pending_payment', 'paid', 'completed', 'cancelled', 'refund_pending', 'refunded')),
     currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     subtotalminor BIGINT NOT NULL CHECK (subtotalminor >= 0),
     totalminor BIGINT NOT NULL CHECK (totalminor >= 0),
     idempotencykey VARCHAR(200) NOT NULL,
-    requestfingerprint CHAR(64) NOT NULL,
+    requestfingerprint TEXT NOT NULL,
     createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
     paidat TIMESTAMPTZ,
     completedat TIMESTAMPTZ,
-    UNIQUE (handleremployeeid, idempotencykey)
+    UNIQUE (employeeid, idempotencykey)
 );
-COMMENT ON COLUMN app.customerorder.handleremployeeid IS 'Employees-owned ID; validated from trusted auth context, no cross-database FK.';
+COMMENT ON COLUMN app.customerorder.employeeid IS 'Employees-owned ID; validated from trusted auth context, no cross-database FK.';
 COMMENT ON COLUMN app.customerorder.roleid IS 'Optional historical role ID snapshot; never used for authorization.';
 
 CREATE TABLE app.orderitem (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    orderid BIGINT NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
+    id UUID PRIMARY KEY,
+    orderid UUID NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
     productid BIGINT NOT NULL,
     productean VARCHAR(14) NOT NULL,
     productname VARCHAR(200) NOT NULL,
@@ -42,26 +41,28 @@ CREATE TABLE app.orderitem (
 COMMENT ON COLUMN app.orderitem.productid IS 'Inventory-owned product ID; immutable item snapshots remain readable if the catalog changes.';
 
 CREATE TABLE app.payment (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    orderid BIGINT NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
+    id UUID PRIMARY KEY,
+    orderid UUID NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
     method VARCHAR(16) NOT NULL CHECK (method IN ('cash', 'card')),
     status VARCHAR(20) NOT NULL CHECK (status IN ('pending', 'processing', 'succeeded', 'failed', 'cancelled', 'refunded')),
     amountminor BIGINT NOT NULL CHECK (amountminor >= 0),
     currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     providerreference VARCHAR(200),
     providereventid VARCHAR(200) UNIQUE,
+    amountreceivedminor BIGINT,
+    changeminor BIGINT,
     idempotencyscope VARCHAR(200) NOT NULL,
     idempotencykey VARCHAR(200) NOT NULL,
-    requestfingerprint CHAR(64) NOT NULL,
+    requestfingerprint TEXT NOT NULL,
     createdat TIMESTAMPTZ NOT NULL DEFAULT now(),
     updatedat TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (idempotencyscope, idempotencykey)
 );
 
 CREATE TABLE app.receipt (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    orderid BIGINT NOT NULL UNIQUE REFERENCES app.customerorder(id) ON DELETE RESTRICT,
-    paymentid BIGINT NOT NULL REFERENCES app.payment(id) ON DELETE RESTRICT,
+    id UUID PRIMARY KEY,
+    orderid UUID NOT NULL UNIQUE REFERENCES app.customerorder(id) ON DELETE RESTRICT,
+    paymentid UUID NOT NULL REFERENCES app.payment(id) ON DELETE RESTRICT,
     receiptnumber VARCHAR(80) NOT NULL UNIQUE,
     currency CHAR(3) NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     totalminor BIGINT NOT NULL CHECK (totalminor >= 0),
@@ -70,8 +71,8 @@ CREATE TABLE app.receipt (
 );
 
 CREATE TABLE app.salesoutbox (
-    eventid UUID PRIMARY KEY,
-    orderid BIGINT NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
+    eventid VARCHAR(200) PRIMARY KEY,
+    orderid UUID NOT NULL REFERENCES app.customerorder(id) ON DELETE RESTRICT,
     eventtype VARCHAR(100) NOT NULL,
     schemaversion INT NOT NULL CHECK (schemaversion > 0),
     payload JSONB NOT NULL,

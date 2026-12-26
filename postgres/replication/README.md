@@ -22,11 +22,13 @@ Standbys are read-only (`hot_standby=on`) and accept the same database credentia
 ```sh
 cd postgres
 docker compose up -d
-docker compose ps        # all six services should become healthy
-docker exec -i database3 psql -U un3 -d db3 -X -v ON_ERROR_STOP=1 < replication/enable-sales-subscription.sql
+docker compose ps        # six PostgreSQL services should become healthy
+docker compose ps -a     # sales-catalog-replication-setup should exit successfully
 ```
 
-Initialization scripts run only on an empty data volume. A primary volume created before this setup has no replication role, slot or publication, and its standby will keep retrying `pg_basebackup`. Recreate the volumes (this deletes their data) or apply `configure-primary.sh` and the catalog publication by hand.
+Compose runs `sales-catalog-replication-setup` after Inventory and Sales are healthy. It creates the logical subscription once and takes the initial catalog snapshot. To retry a failed setup, inspect the service logs and run `docker compose run --rm sales-catalog-replication-setup` after correcting the cause.
+
+Initialization scripts run only on an empty data volume. A primary volume created before this setup has no replication role, slot or publication, and its standby will keep retrying `pg_basebackup`. Recreate the volumes or apply the matching migration and replication setup by hand. Existing Sales volumes also need the Sales runtime schema update before running the new API; retain a verified backup and reconcile existing records first.
 
 ## Check status
 

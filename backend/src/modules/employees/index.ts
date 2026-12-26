@@ -193,3 +193,4 @@ export type {
 } from "./application/ports.js";
 export { ScryptPasswordHasher } from "./application/password-hasher.js";
 export { InMemoryEmployeeRepository } from "./infrastructure/memory/employee.repository.js";
+export { PostgresEmployeeRepository } from "./infrastructure/postgres/employee.repository.js";

@@ -20,6 +20,7 @@ export * from "./domain/money.js";
 export * from "./http/sales.routes.js";
 export * from "./infrastructure/memory/fixtures.js";
 export * from "./infrastructure/memory/memory-repositories.js";
+export * from "./infrastructure/postgres/index.js";
 export * from "./permissions.js";
 
 /** Composes Sales-owned services and routes with shared app middleware contracts. */

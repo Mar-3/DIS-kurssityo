@@ -14,7 +14,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:postgres": "tsx --test --test-concurrency=1 tests/postgres/*.test.ts",
-    "generate:eans": "node ./scripts/generate-eans.js"
+    "generate:eans": "node ./scripts/generate-eans.js",
+    "seed:demo": "node --env-file-if-exists=.env --import tsx ./scripts/seed-demo-catalog.ts"
   },
   "dependencies": {
     "express": "^5.1.0",

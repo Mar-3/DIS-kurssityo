@@ -271,6 +271,10 @@ export class InMemoryInventoryRepository implements InventoryRepository {
     return association;
   }
 
+  async disassociateProductSupplier(productId: string, supplierId: string): Promise<void> {
+    this.productSuppliers.delete(`${productId}:${supplierId}`);
+  }
+
   async listProductSuppliers(productId: string): Promise<readonly Supplier[]> {
     if (!this.products.has(productId)) throw new NotFoundError("The product was not found.");
     return [...this.productSuppliers.values()]

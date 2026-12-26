@@ -28,6 +28,43 @@ x-standby: &standby
     retries: 60
 
 services:
+  api:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: bean-counter-api
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 3001
+      EMPLOYEES_DEMO_MODE: "true"
+      EMPLOYEES_DATABASE_URL: postgresql://${EMPLOYEES_DB_USER:-un1}:${EMPLOYEES_DB_PASSWORD:-pw1}@employees:5432/${EMPLOYEES_DB_NAME:-db1}
+      INVENTORY_DATABASE_URL: postgresql://${INVENTORY_DB_USER:-un2}:${INVENTORY_DB_PASSWORD:-pw2}@inventory:5432/${INVENTORY_DB_NAME:-db2}
+      SALES_DATABASE_URL: postgresql://${SALES_DB_USER:-un3}:${SALES_DB_PASSWORD:-pw3}@sales:5432/${SALES_DB_NAME:-db3}
+    depends_on:
+      employees:
+        condition: service_healthy
+      inventory:
+        condition: service_healthy
+      sales:
+        condition: service_healthy
+      sales-catalog-replication-setup:
+        condition: service_completed_successfully
+    ports:
+      - "${API_HOST_PORT:-3001}:3001"
+
+  web:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: bean-counter-web
+    environment:
+      API_UPSTREAM: http://api:3001
+    depends_on:
+      - api
+    ports:
+      - "${WEB_HOST_PORT:-8080}:80"
+
   employees:
     image: *postgres-image
     container_name: database1
@@ -142,6 +179,28 @@ services:
     volumes:
       - db3_standby_data:/var/lib/postgresql
       - ./replication:/replication:ro
+
+  sales-catalog-replication-setup:
+    container_name: sales-catalog-replication-setup
+    image: *postgres-image
+    depends_on:
+      inventory:
+        condition: service_healthy
+      sales:
+        condition: service_healthy
+    environment:
+      SALES_DB_USER: ${SALES_DB_USER:-un3}
+      SALES_DB_PASSWORD: ${SALES_DB_PASSWORD:-pw3}
+      SALES_DB_NAME: ${SALES_DB_NAME:-db3}
+      INVENTORY_DB_NAME: ${INVENTORY_DB_NAME:-db2}
+      INVENTORY_CATALOG_REPLICATION_USER: ${INVENTORY_CATALOG_REPLICATION_USER:-inventory_catalog_replicator}
+      INVENTORY_CATALOG_REPLICATION_PASSWORD: ${INVENTORY_CATALOG_REPLICATION_PASSWORD:-dev_catalog_replication_only}
+      INVENTORY_CATALOG_COPY_DATA: ${INVENTORY_CATALOG_COPY_DATA:-true}
+    volumes:
+      - ./replication:/replication:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'PGPASSWORD="$${SALES_DB_PASSWORD}" psql -h sales -U "$${SALES_DB_USER}" -d "$${SALES_DB_NAME}" -X -v ON_ERROR_STOP=1 -f /replication/enable-sales-subscription.sql'
 
 volumes:
   db1_data:
