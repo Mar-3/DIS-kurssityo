@@ -326,6 +326,13 @@ export class PostgresInventoryRepository implements InventoryRepository {
     return association;
   }
 
+  async disassociateProductSupplier(productId: string, supplierId: string): Promise<void> {
+    const product = dbId(productId);
+    const supplier = dbId(supplierId);
+    if (!product || !supplier) return;
+    await this.db.query("DELETE FROM app.productsupplier WHERE productid = $1 AND supplierid = $2", [product, supplier]);
+  }
+
   async listProductSuppliers(productId: string): Promise<readonly Supplier[]> {
     const key = dbId(productId);
     if (!key || !(await this.db.query("SELECT 1 FROM app.product WHERE id = $1", [key])).rowCount) {

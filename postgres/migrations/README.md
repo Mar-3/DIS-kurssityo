@@ -19,7 +19,7 @@ The report prints PostgreSQL version, columns, constraints, row counts, and dete
 
 1. Take and verify backups of all source databases. Record backup IDs and PostgreSQL versions.
 2. Compare the read-only inspection output and decide the source of truth for each table. If rows conflict and the owner cannot establish authority, stop here.
-3. Apply the matching `V20261217_01` additive migration only after a reviewed migration plan. It retains all legacy tables and rows while adding the target module fields and supporting tables.
+3. Apply the matching `V20261217_01` additive migration only after a reviewed migration plan. It retains all legacy tables and rows while adding the target module fields and supporting tables. For Sales, apply `V20261226_01__wire_sales_runtime.sql` after `V20261217_01`; it refuses to replace legacy transactional tables if they contain data.
 4. Transfer only owner-approved rows into their target database. Preserve IDs. Before applying the retirement migration, verify imported row counts/fingerprints and ensure every non-owned legacy table in the source database is empty. This repository does not automate or delete source rows.
 5. Review the `V20261217_02` retirement script with the verified backup IDs. It refuses to run without explicit session settings and refuses to drop a non-owned table that still contains rows. Do not set those flags until the transfer is verified and the responsible owner approves the destructive schema cleanup.
 6. Correct identity sequences from preserved IDs, then run the allocation verification queries.
@@ -33,7 +33,7 @@ psql $env:EMPLOYEES_DATABASE_URL -X -v ON_ERROR_STOP=1 `
   -f ./postgres/migrations/employees/V20261217_02__retire_empty_nonowned_tables.sql
 ```
 
-Each database has a separate migration directory. `V20261217_01` is additive. `V20261217_02` removes cross-module FK constraints in Sales while retaining their ID columns, then drops only empty non-owned legacy tables. It contains no `DELETE`, `TRUNCATE`, or `CASCADE`. Legacy data conflicts or non-empty copies block it.
+Each database has a separate migration directory. `V20261217_01` is additive. `V20261226_01` creates the Sales adapter schema on a fresh install and replaces only empty legacy Sales transaction tables; it aborts when order, payment, receipt, or outbox rows exist. `V20261217_02` removes cross-module FK constraints in Sales while retaining their ID columns, then drops only empty non-owned legacy tables. It contains no `DELETE`, `TRUNCATE`, or `CASCADE`. Legacy data conflicts or non-empty copies block it.
 
 ## Fresh installs
 

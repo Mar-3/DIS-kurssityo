@@ -21,3 +21,12 @@ SELECT format(
 WHERE NOT EXISTS (
     SELECT 1 FROM pg_subscription WHERE subname = 'sales_product_catalog_sub'
 )\gexec
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_subscription WHERE subname = 'sales_product_catalog_sub' AND subenabled) THEN
+        RAISE EXCEPTION 'Sales product catalog subscription was not created or is disabled.';
+    END IF;
+END
+$$;
+\echo 'Sales product catalog subscription is enabled.'

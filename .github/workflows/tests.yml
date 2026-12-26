@@ -30,6 +30,9 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
+      - name: Run business logic tests
+        run: npm run test:business-logic
+
       - name: Run tests
         run: npm test
 

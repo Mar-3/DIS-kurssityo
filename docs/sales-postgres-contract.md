@@ -1,6 +1,6 @@
 # Sales PostgreSQL Contract
 
-This document defines the first Sales database mapping for S-15. It is a design contract only: no migrations or PostgreSQL repositories are included yet. The Sales database owns these tables. It does not create cross-database foreign keys into Employees or Inventory.
+This document records the Sales database mapping decisions. The runtime adapter schema is in `postgres/init/sales/01-schema.sql`, with an existing-database migration in `postgres/migrations/sales/V20261226_01__wire_sales_runtime.sql`. Sales owns its transactional tables and does not create cross-database foreign keys into Employees or Inventory.
 
 ## Mapping decisions
 

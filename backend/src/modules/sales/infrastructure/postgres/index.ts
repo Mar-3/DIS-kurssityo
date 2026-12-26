@@ -1,3 +1,5 @@
 export { PostgresOrderRepository } from "./order.repository.js";
 export { PostgresPaymentRepository } from "./payment.repository.js";
 export { PostgresReceiptRepository } from "./receipt.repository.js";
+export { PostgresProductCatalogRepository } from "./product-catalog.repository.js";
+export { PostgresOutboxRepository } from "./outbox.repository.js";

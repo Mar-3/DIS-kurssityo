@@ -8,7 +8,7 @@ type Row = Record<string, unknown>;
 const PAYMENT_COLUMNS = `
   p.id, p.orderid, p.method, p.status, p.amountminor, p.currency,
   p.providerreference, p.providereventid, p.idempotencyscope, p.idempotencykey,
-  p.requestfingerprint, p.createdat, p.updatedat`;
+  p.requestfingerprint, p.amountreceivedminor, p.changeminor, p.createdat, p.updatedat`;
 
 /**
  * Sales-owned PostgreSQL adapter for payments.
@@ -18,11 +18,11 @@ export class PostgresPaymentRepository implements PaymentRepository {
 
   async create(payment: Payment): Promise<void> {
     await this.db.query(`INSERT INTO app.payment (id, orderid, method, status, amountminor, currency,
-                                          providerreference, providereventid, idempotencyscope, idempotencykey,
-                                          requestfingerprint, createdat, updatedat)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+                                          providerreference, providereventid, amountreceivedminor, changeminor,
+                                          idempotencyscope, idempotencykey, requestfingerprint, createdat, updatedat)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11, $12, $13, $14)`,
       [payment.id, payment.orderId, payment.method, payment.status, payment.amountMinor, payment.currency,
-       payment.providerReference ?? null, payment.providerReference ?? null,
+       payment.providerReference ?? null, payment.amountReceivedMinor ?? null, payment.changeMinor ?? null,
        payment.idempotencyScope, payment.idempotencyKey, payment.requestFingerprint,
        payment.createdAt, payment.updatedAt]).catch(uniqueConflict({
       payment_idempotencyscope_idempotencykey_key: "The idempotency key was already used for a different payment.",
@@ -33,11 +33,11 @@ export class PostgresPaymentRepository implements PaymentRepository {
   async save(payment: Payment): Promise<void> {
     const result = await this.db.query(
       `UPDATE app.payment
-       SET status = $2, amountminor = $3, providerreference = $4, providereventid = $5,
-           updatedat = $6
+       SET status = $2, amountminor = $3, providerreference = $4,
+           amountreceivedminor = $5, changeminor = $6, updatedat = $7
        WHERE id = $1`,
       [payment.id, payment.status, payment.amountMinor, payment.providerReference ?? null,
-       payment.providerReference ?? null, payment.updatedAt],
+       payment.amountReceivedMinor ?? null, payment.changeMinor ?? null, payment.updatedAt],
     );
     if (!result.rowCount) throw new NotFoundError(`Payment ${payment.id} not found.`);
   }
@@ -83,6 +83,8 @@ function mapPayment(row: Row): Payment {
     amountMinor: Number(row.amountminor),
     currency: String(row.currency),
     ...(row.providerreference ? { providerReference: String(row.providerreference) } : {}),
+    ...(row.amountreceivedminor == null ? {} : { amountReceivedMinor: Number(row.amountreceivedminor) }),
+    ...(row.changeminor == null ? {} : { changeMinor: Number(row.changeminor) }),
     idempotencyScope: String(row.idempotencyscope),
     idempotencyKey: String(row.idempotencykey),
     requestFingerprint: String(row.requestfingerprint),

@@ -1,35 +1,78 @@
 # DIS Course Project — Bean Counter
 
-A grocery store management system made of two independent applications and their databases:
+A grocery store management system with a React frontend, an Express API, and three PostgreSQL databases.
 
-```
-DIS-kurssityo/
-├── frontend/   React + Vite single-page app. Talks to the backend only through /api.
-├── backend/    TypeScript/Express REST API (modular monolith: Employees, Inventory, Sales).
-├── postgres/   One PostgreSQL primary + hot standby per module, with replication.
-└── docs/       Data models and roadmaps.
-```
+## Run with Docker
 
-`frontend/` and `backend/` each have their own `package.json`, lockfile, `.env`, Dockerfile and tests. Neither imports, builds or serves the other. You can run, build and deploy them separately. They share only the HTTP API.
-
-## Running locally
-
-Start the databases (optional; without them Inventory uses in-memory storage):
+You need Docker Desktop (or Docker Engine with the Compose plugin) running. From the repository root, build and start the full app:
 
 ```bash
-docker compose -f postgres/docker-compose.yml up -d
+docker compose -f postgres/docker-compose.yml up --build -d
 ```
 
-**Backend.** API on <http://127.0.0.1:3001>, health check at `/api/health`:
+Compose builds the frontend and API, starts PostgreSQL primaries and standbys, enables the Inventory-to-Sales catalog subscription, and waits for the module databases before starting the API. On an empty Inventory database, the development API automatically seeds **400 deterministic demo products**. No separate seed step is needed on first startup.
+
+Open the app at <http://localhost:8080>. The API health check is at <http://localhost:3001/api/health>.
+
+### Sign in
+
+All demo accounts use the password `pass123`.
+
+| Username | Role | Main access |
+|---|---|---|
+| `admin1` | Database Administrator | All pages |
+| `manager1` | Sales Manager | Checkout, Sales receipts, Employees |
+| `warehouse1` | Warehouse employee | Inventory pages |
+| `cashier1` | Cashier | Checkout, Sales receipts |
+| `support1` | Customer Support | No pages yet |
+
+### Try the main flows
+
+1. Sign in as `warehouse1`. Create a location and supplier, then create a product with a reorder level. Assign the product to the location and supplier.
+2. Open **Reorder list**, choose the product and supplier, then create and submit a supply order.
+3. In **Receive delivery**, select the order and receive its remaining quantity. The stock should increase.
+4. Sign in as `cashier1`, open **Checkout**, add products by search or EAN, and pay by cash or card. The development card terminal can approve or decline a payment.
+5. Return as `warehouse1` and open **Receipts & billing** to see supplier and customer purchases.
+
+### See container status and logs
+
+```bash
+docker compose -f postgres/docker-compose.yml ps
+docker compose -f postgres/docker-compose.yml logs -f api
+```
+
+Stop the containers and keep the database contents:
+
+```bash
+docker compose -f postgres/docker-compose.yml down
+```
+
+Start over with empty databases and reseed the demo catalog:
+
+```bash
+docker compose -f postgres/docker-compose.yml down -v
+docker compose -f postgres/docker-compose.yml up --build -d
+```
+
+`down -v` permanently deletes all local Employees, Inventory, and Sales data, including anything created during testing. The demo accounts and sessions are in API memory and reset when the API container restarts. Inventory products persist in PostgreSQL until its volume is removed.
+
+## Run frontend and API outside Docker
+
+For hot reload, start only the databases with Compose:
+
+```bash
+docker compose -f postgres/docker-compose.yml up -d employees employees-standby inventory inventory-standby sales sales-standby
+```
+
+Then, in separate terminals, install dependencies and start the API and frontend:
 
 ```bash
 cd backend
-cp .env.example .env        # first time only
 npm install
-npm run dev:demo            # npm run dev = the same without the demo accounts
+npm run dev:demo
 ```
 
-**Frontend.** Open <http://127.0.0.1:5173>:
+For this mode, set `EMPLOYEES_DATABASE_URL`, `INVENTORY_DATABASE_URL`, and `SALES_DATABASE_URL` in `backend/.env`, then run `docker compose -f postgres/docker-compose.yml run --rm sales-catalog-replication-setup` once after the databases are healthy.
 
 ```bash
 cd frontend
@@ -37,121 +80,53 @@ npm install
 npm run dev
 ```
 
-The frontend always calls the relative path `/api`. In development, Vite forwards those requests to the backend at `API_PROXY_TARGET` (default `http://127.0.0.1:3001`, see `frontend/.env.example`). The browser therefore sees a single origin, and the session cookie needs no CORS setup.
+Open <http://localhost:5173>. Vite proxies `/api` to `http://127.0.0.1:3001`. The backend's `.env.example` contains the Inventory connection string for the Compose database on port `5433`. Without that database connection, Inventory uses in-memory storage and returns to demo data on restart.
 
-| Folder | Command | What it does |
-|---|---|---|
-| `backend` | `npm run dev` / `npm run dev:demo` | API with reload on change; `dev:demo` also enables the demo accounts |
-| `backend` | `npm test` | Unit and HTTP tests (no database needed) |
-| `backend` | `npm run test:postgres` | Opt-in PostgreSQL adapter tests, see `backend/tests/README.md` |
-| `backend` | `npm run typecheck` / `npm run build` / `npm start` | Type check / compile to `backend/dist` / run the compiled API |
-| `backend` | `npm run generate:eans` | Generate valid EAN codes for test products |
-| `frontend` | `npm run dev` | Dev server with hot reload |
-| `frontend` | `npm run build` / `npm run preview` | Build static files to `frontend/dist` / serve that build locally |
+## Data and database notes
 
-## Using the app
+- The 400 products cover grocery departments, varied prices, active and inactive items, and a range of stock and reorder levels. The seed runs automatically only when Inventory has no products.
+- In development, startup also ensures three demo suppliers, six storage locations, and supplier/location links for the demo products. It adds example draft, submitted, partially received, received, and cancelled supply orders, plus cash and card sales with receipts; these examples are marked and are not duplicated on API restarts.
+- Audit history is generated by actual employee activity. Refund examples are unavailable because the current Sales API does not implement a refund workflow.
+- To seed manually, use `npm run seed:demo` from `backend` with `INVENTORY_DATABASE_URL` set and the API stopped. It refuses to run in production or against a nonempty Inventory database.
+- Employees, Inventory, and Sales use their separate PostgreSQL databases when started with Compose. Employee accounts, audit records, products, orders, payments, and receipts persist across API restarts. Login sessions and open checkout carts remain in memory and reset when the API restarts.
+- Compose starts a primary and read-only standby for each module:
 
-Sign in with a demo account (password `pass123`). The backend must run with `npm run dev:demo`. The sidebar shows only the pages the role is allowed to use:
-
-| Account | Role | Pages |
-|---|---|---|
-| `admin1` | Database Administrator | All |
-| `cashier1` | Cashier | Checkout, Sales receipts |
-| `warehouse1` | Warehouse employee | Products & stock, Receive delivery, Supply orders, Reorder list, Suppliers, Locations, Receipts & billing |
-| `manager1` | Sales Manager | Checkout, Sales receipts, Employees |
-| `support1` | Customer Support | None yet |
-
-A walkthrough that exercises the main business logic:
-
-1. **admin1 or warehouse1:** create a location and a supplier. Create a product with a reorder level, open it, then assign the location and link the supplier.
-2. **Reorder list:** the new product (stock 0) is listed. Choose the supplier and create a supply order, then submit it.
-3. **Receive delivery:** choose the order and press *Receive everything remaining*, then book it. *Submit again* repeats the same request with the same idempotency key and returns the original receipt without adding stock twice.
-4. **cashier1, Checkout:** scan or tap products, pay in cash, or pay by card. The development card terminal lets you approve or decline the payment.
-5. **warehouse1, Receipts & billing:** supplier purchases and customer purchases are listed separately. The product's stock movements show the sale.
-
-## Backend
-
-The API is mounted at `/api/employees`, `/api/inventory` and `/api/sales`. Every module route except login requires a session and the matching permission. Responses use the `{ "data": ... }` / `{ "error": ... }` envelope.
-
-Storage per module:
-
-- **Inventory** uses PostgreSQL when `INVENTORY_DATABASE_URL` is set in `backend/.env` (see `backend/.env.example`), and in-memory storage otherwise.
-- **Employees and Sales** are still in memory and reset when the backend restarts.
-
-Development-only behaviour (`NODE_ENV=development`):
-
-- the demo accounts (`EMPLOYEES_DEMO_MODE=true`, set by `npm run dev:demo`);
-- the card-terminal simulator, `POST /api/sales/dev/card-payments/:paymentId/outcome`.
-
-Production startup fails closed until sessions are stored in PostgreSQL. The in-memory session store is for development only.
-
-## Containers
-
-Each app has its own image. Build them from their own folders:
-
-```bash
-docker build -t bean-counter-backend backend
-docker build -t bean-counter-frontend frontend
-```
-
-- The **backend image** serves only the API, on port 3001.
-- The **frontend image** is nginx serving the built files on port 80. It forwards `/api/` to `API_UPSTREAM`, the backend's base URL without a trailing slash.
-
-Running them together on one Docker network:
-
-```bash
-docker network create bean-counter
-docker run -d --name bean-counter-api --network bean-counter -e EMPLOYEES_DEMO_MODE=true bean-counter-backend
-docker run -d --name bean-counter-web --network bean-counter -p 8080:80 -e API_UPSTREAM=http://bean-counter-api:3001 bean-counter-frontend
-```
-
-Then open <http://localhost:8080>. To give the backend container a database, pass `-e INVENTORY_DATABASE_URL=...` with an address the container can reach.
-
-## PostgreSQL databases
-
-`postgres/docker-compose.yml` starts one primary and one read-only hot standby per module:
-
-| Module | Primary | Standby | Credentials |
-|---|---|---|---|
+| Module | Primary port | Standby port | Local credentials |
+|---|---:|---:|---|
 | Employees | 5432 | 5435 | `un1` / `pw1` / `db1` |
 | Inventory | 5433 | 5436 | `un2` / `pw2` / `db2` |
 | Sales | 5434 | 5437 | `un3` / `pw3` / `db3` |
 
-These credentials are for local development only. See `postgres/replication/README.md` for the replication setup and checks.
+The credentials are for local development. Sales reads its product catalog from the logical replica populated during Compose startup. See [postgres/replication/README.md](postgres/replication/README.md) for replication details.
 
-- Stop the databases and keep their data: `docker compose -f postgres/docker-compose.yml down`.
-- Delete the data and reinitialize from the SQL files: `docker compose -f postgres/docker-compose.yml down -v`. This permanently deletes the local data.
+## API and development commands
 
-## Frontend Features
+The API routes are `/api/employees`, `/api/inventory`, and `/api/sales`. Protected routes require a session and the matching role permission. The card payment simulator is available only in development.
 
-The frontend is a React + Vite SPA served on port 5173. It talks to the backend only through `/api` (Vite proxies these requests in development), so the browser sees a single origin and no CORS setup is needed.
+| Folder | Command | Purpose |
+|---|---|---|
+| `backend` | `npm run dev` / `npm run dev:demo` | Start API with reload; demo mode enables sample employee accounts |
+| `backend` | `npm run seed:demo` | Seed 400 products into an empty development Inventory database |
+| `backend` | `npm test` | Run unit and HTTP tests without a database |
+| `backend` | `npm run test:postgres` | Run opt-in PostgreSQL adapter tests |
+| `backend` | `npm run typecheck` / `npm run build` | Type-check or compile the API |
+| `frontend` | `npm run dev` | Start Vite with reload |
+| `frontend` | `npm run build` | Build the frontend assets |
 
-### Pages by section
+The frontend always sends API requests to `/api`, so the browser uses the same origin for the app and API. Production startup is disabled until persistent sessions are configured.
 
-| Section | Page | What you do |
-|---------|------|-------------|
-| Sales | Checkout | Scan/enter EAN, add items, pay Cash or Card → receipt with sequential ID |
-| Sales | Sales receipts | View customer purchases, print, refund, CSV export |
-| Inventory | Products & stock | View products, stock, margins; edit pricing and reorder level |
-| Inventory | Receive delivery | Scan barcodes, record deliveries, book stock |
-| Inventory | Supply orders | Create supplier orders, submit them |
-| Inventory | Reorder list | See products below reorder level |
+## Frontend pages
+
+| Section | Page | What it does |
+|---|---|---|
+| Sales | Checkout | Scan/search items, take cash or card payments, and create receipts |
+| Sales | Sales receipts | View, print, refund, and export customer purchases |
+| Inventory | Products & stock | View products and stock; edit prices and reorder levels |
+| Inventory | Receive delivery | Record deliveries and increase stock |
+| Inventory | Supply orders | Create and submit supplier orders |
+| Inventory | Reorder list | Find products at or below reorder level |
 | Inventory | Suppliers | Manage suppliers |
 | Inventory | Locations | Manage storage locations |
 | Inventory | Receipts & billing | View supplier and customer purchases |
 | Employees | Employees | Manage employee accounts |
-| Employees | Audit log | View audit trail |
-
-### Demo accounts (password `pass123` for all)
-
-| Account | Role | Pages |
-|---------|------|-------|
-| `admin1` | Database Administrator | All pages |
-| `manager1` | Sales Manager | Checkout, Sales receipts, Employees |
-| `warehouse1` | Warehouse employee | All inventory pages |
-| `cashier1` | Cashier | Checkout, Sales receipts |
-| `support1` | Customer Support | None yet |
-
-### Session and IDs
-- Sign-in uses `POST /api/employees/login`; the session cookie (`bean_counter_session`) is same-origin, no CORS needed.
-- Newly created products, receipts, and orders get UUID IDs (e.g. `0cf57ce1-...`) from `crypto.randomUUID()`, not short sequential names.
+| Employees | Audit log | View the employee audit trail |

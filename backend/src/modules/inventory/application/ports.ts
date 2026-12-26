@@ -48,6 +48,7 @@ export interface InventoryRepository {
   listSuppliers(query?: string): Promise<readonly Supplier[]>;
   updateSupplier(id: string, input: UpdateSupplierInput, updatedAt: string): Promise<Supplier | null>;
   associateProductSupplier(association: ProductSupplier): Promise<ProductSupplier>;
+  disassociateProductSupplier(productId: string, supplierId: string): Promise<void>;
   listProductSuppliers(productId: string): Promise<readonly Supplier[]>;
   listSupplierProducts(supplierId: string): Promise<readonly Product[]>;
   createSupplyOrder(order: SupplyOrder): Promise<SupplyOrder>;

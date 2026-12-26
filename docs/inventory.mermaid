@@ -76,7 +76,7 @@ erDiagram
         BIGINT receivedquantity "NOT NULL DEFAULT 0 CHECK 0 through orderedquantity"
         BIGINT unitbuyinpriceminorsnapshot "NOT NULL CHECK >= 0"
         CHAR_3 currency "NOT NULL CHECK uppercase 3 letters"
-        VARCHAR_200 productnamesnapshot "NOT NULL; UNIQUE supplyorderid + productid"
+        VARCHAR_200 productnamesnapshot "NOT NULL; supplyorderid + productid UNIQUE"
     }
 
     deliveryreceipt {
