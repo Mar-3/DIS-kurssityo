@@ -6,6 +6,8 @@ A grocery store management system with a React frontend, an Express API, and thr
 
 You need Docker Desktop (or Docker Engine with the Compose plugin) running. From the repository root, build and start the full app:
 
+Ports 3001, 8080 and 5432–5437 must be free on your machine before you start.
+
 ```bash
 docker compose -f postgres/docker-compose.yml up --build -d
 ```
@@ -104,6 +106,14 @@ Open <http://localhost:5173>. Vite proxies `/api` to `http://127.0.0.1:3001`. Th
 
 The credentials are for local development. The API logins can only do what [postgres/roles](postgres/roles) grants; for example, the Sales login cannot write to the replicated catalog. Sales reads its product catalog from the logical replica populated during Compose startup. See [postgres/replication/README.md](postgres/replication/README.md) for replication details.
 
+
+## Known limitations
+
+This is a development prototype. The following gaps are known:
+
+- **No refunds.** The Sales API has no refund workflow.
+- **Single host.** All databases, standbys and the API run on one machine with Docker Compose. Failover from a primary to its standby is manual (see [postgres/replication/README.md](postgres/replication/README.md)).
+
 ## API and development commands
 
 The API routes are `/api/employees`, `/api/inventory`, and `/api/sales`. Protected routes require a session and the matching role permission. The card payment simulator is available only in development.
@@ -125,7 +135,7 @@ The frontend always sends API requests to `/api`, so the browser uses the same o
 | Section | Page | What it does |
 |---|---|---|
 | Sales | Checkout | Scan/search items, take cash or card payments, and create receipts |
-| Sales | Sales receipts | View, print, refund, and export customer purchases |
+| Sales | Sales receipts | View and print customer purchases |
 | Inventory | Products & stock | View products and stock; edit prices and reorder levels |
 | Inventory | Receive delivery | Record deliveries and increase stock |
 | Inventory | Supply orders | Create and submit supplier orders |

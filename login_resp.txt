@@ -1,1 +1,0 @@
-{"data":{"user":{"userId":"employee-4","employeeId":4,"username":"cashier1","role":"Cashier"}}}
